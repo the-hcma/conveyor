@@ -94,8 +94,8 @@ scratch_dir="${SCRATCH_DIR:-${home_dir}/scratch/conveyor}"
 env_file="${conf_dir}/conveyor.env"
 readonly owner home_dir fqdn port conf_dir scratch_dir env_file
 
-for pair in "user name:${owner}" "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" \
-  "SCRATCH_DIR:${scratch_dir}"; do
+require_safe_path "user name" "/${owner}"
+for pair in "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" "SCRATCH_DIR:${scratch_dir}"; do
   require_safe_path "${pair%%:*}" "${pair#*:}"
 done
 if [[ ! "${fqdn}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
