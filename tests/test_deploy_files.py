@@ -165,11 +165,15 @@ def test_the_last_webhook_secret_line_wins_as_in_systemd(tmp_path: Path) -> None
     conf = tmp_path / "conf"
     conf.mkdir()
     (conf / "conveyor.env").write_text(
-        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET=\nCONVEYOR_WEBHOOK_SECRET=filled\n"
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n"
+        "CONVEYOR_WEBHOOK_SECRET=\n"
+        "CONVEYOR_WEBHOOK_SECRET=filled\n"
     )
     assert "systemctl restart conveyor.service" in _dry_run(tmp_path).stdout
     (conf / "conveyor.env").write_text(
-        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET=filled\nCONVEYOR_WEBHOOK_SECRET=\n"
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n"
+        "CONVEYOR_WEBHOOK_SECRET=filled\n"
+        "CONVEYOR_WEBHOOK_SECRET=\n"
     )
     assert "NOT enabled and NOT started" in _dry_run(tmp_path).stdout
 
