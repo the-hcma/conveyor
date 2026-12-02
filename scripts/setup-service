@@ -6,7 +6,7 @@
 #      CONVEYOR_SECRET_KEY, the host name, the sqlite path, and an EMPTY CONVEYOR_WEBHOOK_SECRET for you to fill in;
 #   2. renders etc/systemd/conveyor.service and installs it;
 #   3. when CONVEYOR_WEBHOOK_SECRET is set: runs scripts/on-deploy, then enables and restarts the unit. While it is empty
-#      the unit is installed but neither enabled nor started: migrate fails the conveyor.E002 check without the
+#      the unit is installed, any earlier enabled/started copy is disabled and stopped, and it is not enabled: migrate fails the conveyor.E002 check without the
 #      secret, and gunicorn (which runs no checks) would otherwise come up after a reboot on an unmigrated database
 #      answering every webhook with 503.
 #
@@ -47,6 +47,10 @@ require_safe_path() {
   local -r label="${1}" value="${2}"
   if [[ ! "${value}" =~ ${safe_path_re} ]]; then
     echo "ERROR: ${label} '${value}' has characters that cannot be put in a unit file safely" >&2
+    exit 1
+  fi
+  if [[ "${value}" != /* ]]; then
+    echo "ERROR: ${label} '${value}' must be an absolute path" >&2
     exit 1
   fi
 }
@@ -162,6 +166,8 @@ if [[ -f "${env_file}" ]]; then
 fi
 if [[ -z "${webhook_secret}" ]]; then
   echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: the unit is installed, NOT enabled and NOT started."
+  # A unit enabled by an earlier run would otherwise come up on this empty-secret file (503 on every webhook).
+  run sudo systemctl disable --now "${unit_name}"
   echo "      Set it, then run scripts/setup-service again."
   exit 0
 fi

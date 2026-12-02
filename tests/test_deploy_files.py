@@ -177,3 +177,15 @@ def test_the_last_webhook_secret_line_wins_as_in_systemd(tmp_path: Path) -> None
 def test_the_unit_is_enabled_only_after_on_deploy() -> None:
     text = _SETUP.read_text()
     assert text.index('scripts/on-deploy"') < text.index('sudo systemctl enable "${unit_name}"')
+
+
+@pytest.mark.parametrize("name", ["CONF_DIR", "SCRATCH_DIR"])
+def test_a_relative_directory_is_refused(tmp_path: Path, name: str) -> None:
+    result = _dry_run(tmp_path, **{name: "relative/dir"})
+    assert result.returncode == 1
+    assert "must be an absolute path" in result.stderr
+
+
+def test_an_empty_secret_disables_and_stops_an_earlier_enabled_unit(tmp_path: Path) -> None:
+    result = _dry_run(tmp_path)
+    assert "systemctl disable --now conveyor.service" in result.stdout
