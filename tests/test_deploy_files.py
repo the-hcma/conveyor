@@ -214,8 +214,12 @@ def _fake_uv(tmp_path: Path) -> tuple[Path, Path]:
     return bin_dir, log
 
 
-def _on_deploy(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+def _on_deploy(
+    tmp_path: Path, extra_env_lines: str = "", **env: str
+) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     env_file = _with_secret(tmp_path)
+    if extra_env_lines:
+        env_file.write_text(env_file.read_text() + extra_env_lines)
     bin_dir, log = _fake_uv(tmp_path)
     result = subprocess.run(
         [str(_REPO_ROOT / "scripts" / "on-deploy")],
@@ -327,3 +331,39 @@ def test_a_state_directory_hidden_by_private_tmp_is_refused(tmp_path: Path, scra
     result = _dry_run(tmp_path, SCRATCH_DIR=scratch, CONVEYOR_PRIVATE_TMP_DIRS="/tmp /var/tmp")
     assert result.returncode == 1
     assert "PrivateTmp hides" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "DATABASE_URL=sqlite:////state/a\\ b.sqlite3",
+        "CONVEYOR_SECRET_KEY=abc\\",
+        "  CONVEYOR_DEBUG=\\0",
+    ],
+)
+def test_a_backslash_in_the_env_file_is_refused_before_anything_runs(
+    tmp_path: Path, line: str
+) -> None:
+    env_file = tmp_path / "conveyor.env"
+    env_file.write_text(f"CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n{line}\nNEXT=1\n")
+    bin_dir, log = _fake_uv(tmp_path)
+    result = subprocess.run(
+        [str(_REPO_ROOT / "scripts" / "on-deploy")],
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CONVEYOR_ENV_FILE": str(env_file),
+            "FAKE_UV_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "line 2 has a backslash" in result.stderr
+    assert not log.exists()
+
+
+def test_a_commented_line_may_contain_a_backslash(tmp_path: Path) -> None:
+    result, calls = _on_deploy(tmp_path, "# a note with a \\ in it\n")
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 3

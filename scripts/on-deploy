@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # on-deploy — bring the checkout's runtime up to date: locked dependencies, migrations, static files.
 #
-# Exit status: 0 = every step ran (the unit must restart); 2 = the env file is missing; any other non-zero status is
+# Exit status: 0 = every step ran (the unit must restart); 2 = the env file is missing or has a backslash;
+# any other non-zero status is
 # the failing step's own (uv sync, migrate or collectstatic), because of set -e.
 # The env file (CONVEYOR_ENV_FILE, default ~/conf/conveyor/conveyor.env) is parsed line by line and exported
 # literally, never sourced, so a value is data and not shell code.
@@ -27,7 +28,15 @@ while IFS= read -r name; do
   esac
 done < <(compgen -e)
 readonly line_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$'
+line_no=0
 while IFS= read -r line || [[ -n "${line}" ]]; do
+  line_no=$((line_no + 1))
+  # systemd interprets backslash escapes and line continuations in EnvironmentFile=; this parser does not, so a
+  # backslash could make the migration and gunicorn disagree about a value. Refuse it before deploying anything.
+  if [[ "${line}" =~ ^[[:space:]]*[A-Za-z_] && "${line}" == *\\* ]]; then
+    echo "ERROR: ${env_file} line ${line_no} has a backslash, which systemd and this deploy would read differently" >&2
+    exit 2
+  fi
   if [[ "${line}" =~ ${line_re} ]]; then
     key="${BASH_REMATCH[1]}"
     value="${BASH_REMATCH[2]}"
