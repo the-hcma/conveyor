@@ -59,6 +59,20 @@ Ground rules for contributors (human or agent) live in
 **[AGENTS.md](./AGENTS.md)** and **[.cursor/rules/](./.cursor/rules/)** — read both
 at the start of every session.
 
+## Deploying on a host (systemd)
+
+`scripts/setup-service` installs `conveyor.service` (gunicorn on `127.0.0.1:8010`, behind the host's nginx) for this checkout:
+
+```bash
+scripts/setup-service --dry-run   # show what it would do; changes nothing
+scripts/setup-service             # needs sudo for /etc/systemd/system
+```
+
+- It creates `~/conf/conveyor/conveyor.env` (mode 600) once, with a generated `CONVEYOR_SECRET_KEY`, the host name and a sqlite path under `~/scratch/conveyor`. Secret values are never printed.
+- `CONVEYOR_WEBHOOK_SECRET` starts empty. While it is empty the unit is installed and enabled but not started, because every `manage.py` command fails the `conveyor.E002` check without it. Fill it in and run `scripts/setup-service` again.
+- `scripts/on-deploy` runs `uv sync --frozen --no-dev`, `migrate` and `collectstatic`, handing the env file to `uv --env-file` (it is never sourced).
+- `OWNER`, `CONVEYOR_FQDN` (default `conveyor.hcma.info`), `CONVEYOR_PORT`, `CONF_DIR` and `SCRATCH_DIR` override the defaults.
+
 ## License
 
 [MIT](./LICENSE) — Copyright (c) 2026 the-hcma.

@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# setup-service — install and enable conveyor.service for this checkout (needs sudo to write /etc/systemd/system).
+#
+# What it does, in order:
+#   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: a generated
+#      CONVEYOR_SECRET_KEY, the host name, the sqlite path, and an EMPTY CONVEYOR_WEBHOOK_SECRET for you to fill in;
+#   2. renders etc/systemd/conveyor.service and installs it, enables it;
+#   3. runs scripts/on-deploy and starts (restarts) the unit, but only when CONVEYOR_WEBHOOK_SECRET is set, because
+#      every manage.py command fails the conveyor.E002 check without it.
+#
+# Environment:
+#   OWNER             account the unit runs as (default: the current user)
+#   CONVEYOR_FQDN     public host name (default: conveyor.hcma.info)
+#   CONVEYOR_PORT     loopback port gunicorn binds (default: 8010)
+#   CONF_DIR          directory of the env file (default: ~/conf/conveyor)
+#   SCRATCH_DIR       directory of the sqlite database (default: ~/scratch/conveyor)
+#
+# Usage: scripts/setup-service [--dry-run] [-h|--help]
+set -euo pipefail
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly repo_dir
+readonly unit_name="conveyor.service"
+readonly unit_template="${repo_dir}/etc/systemd/${unit_name}"
+readonly unit_dest="/etc/systemd/system/${unit_name}"
+# Paths are substituted into the unit, so only plain path characters are accepted.
+readonly safe_path_re='^[A-Za-z0-9_./-]+$'
+
+dry_run=0
+
+usage() {
+  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+run() {
+  if [[ "${dry_run}" -eq 1 ]]; then
+    echo "DRY-RUN: $*"
+  else
+    "$@"
+  fi
+}
+
+require_safe_path() {
+  local -r label="${1}" value="${2}"
+  if [[ ! "${value}" =~ ${safe_path_re} ]]; then
+    echo "ERROR: ${label} '${value}' has characters that cannot be put in a unit file safely" >&2
+    exit 1
+  fi
+}
+
+# env_value KEY FILE — the value of KEY= in FILE ("" when absent or empty).
+env_value() {
+  local -r key="${1}" file="${2}"
+  local line
+  line="$(grep --max-count=1 "^${key}=" "${file}" || true)"
+  printf '%s' "${line#*=}"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) dry_run=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+owner="${OWNER:-$(id -un)}"
+if [[ "${owner}" == "$(id -un)" ]]; then
+  home_dir="${HOME}"
+else
+  home_dir="$(getent passwd "${owner}" | cut -d: -f6 || true)"
+fi
+if [[ -z "${home_dir}" ]]; then
+  echo "ERROR: no account named '${owner}'" >&2
+  exit 1
+fi
+fqdn="${CONVEYOR_FQDN:-conveyor.hcma.info}"
+port="${CONVEYOR_PORT:-8010}"
+conf_dir="${CONF_DIR:-${home_dir}/conf/conveyor}"
+scratch_dir="${SCRATCH_DIR:-${home_dir}/scratch/conveyor}"
+env_file="${conf_dir}/conveyor.env"
+readonly owner home_dir fqdn port conf_dir scratch_dir env_file
+
+for pair in "OWNER:${owner}" "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" \
+  "SCRATCH_DIR:${scratch_dir}"; do
+  require_safe_path "${pair%%:*}" "${pair#*:}"
+done
+if [[ ! "${fqdn}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+  echo "ERROR: CONVEYOR_FQDN '${fqdn}' is not a host name" >&2
+  exit 1
+fi
+if [[ ! "${port}" =~ ^[0-9]{2,5}$ ]]; then
+  echo "ERROR: CONVEYOR_PORT '${port}' is not a port number" >&2
+  exit 1
+fi
+
+if [[ ! -x "${repo_dir}/.venv/bin/gunicorn" ]]; then
+  echo "NOTE: ${repo_dir}/.venv/bin/gunicorn is missing; running uv sync first"
+  run bash -c "cd '${repo_dir}' && uv sync --frozen --no-dev"
+fi
+
+echo "==> env file ${env_file}"
+if [[ -f "${env_file}" ]]; then
+  echo "kept the existing file"
+elif [[ "${dry_run}" -eq 1 ]]; then
+  echo "DRY-RUN: would create ${env_file} (mode 600) with a generated CONVEYOR_SECRET_KEY"
+else
+  (
+    umask 077
+    mkdir -p "${conf_dir}" "${scratch_dir}"
+    secret_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
+    {
+      echo "CONVEYOR_DEBUG=0"
+      echo "CONVEYOR_SECRET_KEY=${secret_key}"
+      echo "CONVEYOR_ALLOWED_HOSTS=${fqdn}"
+      echo "CONVEYOR_CSRF_TRUSTED_ORIGINS=https://${fqdn}"
+      echo "DATABASE_URL=sqlite:///${scratch_dir}/db.sqlite3"
+      echo "# Fill in with the GitHub App webhook secret; the service is not started while this is empty."
+      echo "CONVEYOR_WEBHOOK_SECRET="
+    } >"${env_file}"
+  )
+  echo "created (mode 600); secret values are not printed"
+fi
+
+echo "==> unit ${unit_dest}"
+rendered="$(sed \
+  -e "s|@@OWNER@@|${owner}|g" \
+  -e "s|@@REPO_DIR@@|${repo_dir}|g" \
+  -e "s|@@HOME_DIR@@|${home_dir}|g" \
+  -e "s|@@ENV_FILE@@|${env_file}|g" \
+  -e "s|@@PORT@@|${port}|g" \
+  "${unit_template}")"
+readonly rendered
+if [[ "${rendered}" == *"@@"* ]]; then
+  echo "ERROR: unit template has a placeholder this script does not fill" >&2
+  exit 1
+fi
+if [[ "${dry_run}" -eq 1 ]]; then
+  echo "DRY-RUN: would install this unit:"
+  printf '%s\n' "${rendered}"
+else
+  printf '%s\n' "${rendered}" | sudo tee "${unit_dest}" >/dev/null
+fi
+run sudo systemctl daemon-reload
+run sudo systemctl enable "${unit_name}"
+
+webhook_secret=""
+if [[ -f "${env_file}" ]]; then
+  webhook_secret="$(env_value CONVEYOR_WEBHOOK_SECRET "${env_file}")"
+fi
+if [[ "${dry_run}" -eq 0 && -z "${webhook_secret}" ]]; then
+  echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: unit installed and enabled, NOT started."
+  echo "      Set it, then run scripts/setup-service again."
+  exit 0
+fi
+run "${repo_dir}/scripts/on-deploy"
+run sudo systemctl restart "${unit_name}"
+echo "==> ${unit_name} restarted; gunicorn on 127.0.0.1:${port}"

@@ -1,0 +1,23 @@
+[Unit]
+Description=Conveyor (Django service behind gunicorn, loopback only)
+Documentation=https://github.com/the-hcma/conveyor/blob/main/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@@OWNER@@
+# No Group=: systemd then uses the owner's own primary group, whatever it is called on this host.
+WorkingDirectory=@@REPO_DIR@@
+Environment="HOME=@@HOME_DIR@@"
+# KEY=VALUE lines written by scripts/setup-service (mode 600, never committed).
+EnvironmentFile=@@ENV_FILE@@
+ExecStart=@@REPO_DIR@@/.venv/bin/gunicorn --bind 127.0.0.1:@@PORT@@ --workers 2 --access-logfile - conveyor.wsgi:application
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
