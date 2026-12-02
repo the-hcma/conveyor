@@ -285,3 +285,9 @@ def test_spaces_around_the_equals_sign_and_the_value_are_read_as_systemd_reads_t
         "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n  CONVEYOR_WEBHOOK_SECRET =  filled  \n"
     )
     assert "systemctl restart conveyor.service" in _dry_run(tmp_path).stdout
+
+
+def test_the_state_directory_is_made_owner_only_on_every_run(tmp_path: Path) -> None:
+    out = _dry_run(tmp_path).stdout
+    assert f"chmod 700 {tmp_path}/scratch" in out
+    assert out.index("mkdir -p") < out.index("chmod 700")

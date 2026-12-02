@@ -16,7 +16,8 @@
 #   CONVEYOR_FQDN     public host name (default: conveyor.hcma.info)
 #   CONVEYOR_PORT     loopback port gunicorn binds (default: 8010)
 #   CONF_DIR          directory of the env file (default: ~/conf/conveyor)
-#   SCRATCH_DIR       directory of the sqlite database (default: ~/scratch/conveyor)
+#   SCRATCH_DIR       directory of the sqlite database, dedicated to conveyor and made mode 700
+#                     (default: ~/scratch/conveyor)
 #
 # Usage: scripts/setup-service [--dry-run] [-h|--help]
 set -euo pipefail
@@ -114,7 +115,10 @@ if [[ ! -x "${repo_dir}/.venv/bin/gunicorn" ]]; then
 fi
 
 echo "==> env file ${env_file}"
+# The sqlite database (webhook payloads, sessions) lives here: the directory is conveyor's own and owner-only, on
+# every run, because SQLite creates the file with the process umask (0644 under the usual 022).
 run mkdir -p "${scratch_dir}"
+run chmod 700 "${scratch_dir}"
 if [[ -f "${env_file}" ]]; then
   echo "kept the existing file"
   if [[ ",$(env_value CONVEYOR_ALLOWED_HOSTS "${env_file}")," != *",${fqdn},"* ]]; then
