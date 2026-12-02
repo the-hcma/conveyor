@@ -255,3 +255,33 @@ def test_inherited_application_settings_do_not_reach_the_deploy_commands(tmp_pat
     assert result.returncode == 0, result.stderr
     assert calls
     assert all(c.endswith("db=unset k=unset") for c in calls)
+
+
+@pytest.mark.parametrize("name", ["CONF_DIR", "SCRATCH_DIR"])
+def test_a_relative_directory_is_refused(tmp_path: Path, name: str) -> None:
+    result = _dry_run(tmp_path, **{name: "relative/dir"})
+    assert result.returncode == 1
+    assert "must be an absolute path" in result.stderr
+
+
+def test_an_empty_secret_installs_the_unit_then_disables_and_stops_an_earlier_one(
+    tmp_path: Path,
+) -> None:
+    out = _dry_run(tmp_path).stdout
+    assert "would install this unit" in out
+    assert out.index("would install this unit") < out.index(
+        "systemctl disable --now conveyor.service"
+    )
+    assert "scripts/on-deploy" not in out
+    assert "systemctl enable" not in out
+
+
+def test_spaces_around_the_equals_sign_and_the_value_are_read_as_systemd_reads_them(
+    tmp_path: Path,
+) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n  CONVEYOR_WEBHOOK_SECRET =  filled  \n"
+    )
+    assert "systemctl restart conveyor.service" in _dry_run(tmp_path).stdout

@@ -4,11 +4,11 @@
 # What it does, in order:
 #   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: a generated
 #      CONVEYOR_SECRET_KEY, the host name, the sqlite path, and an EMPTY CONVEYOR_WEBHOOK_SECRET for you to fill in;
-#   2. renders etc/systemd/conveyor.service and installs it;
-#   3. when CONVEYOR_WEBHOOK_SECRET is set: runs scripts/on-deploy, then enables and restarts the unit. While it is empty
-#      the unit is installed, any earlier enabled/started copy is disabled and stopped, and it is not enabled: migrate fails the conveyor.E002 check without the
-#      secret, and gunicorn (which runs no checks) would otherwise come up after a reboot on an unmigrated database
-#      answering every webhook with 503.
+#   2. while CONVEYOR_WEBHOOK_SECRET is empty: installs the unit but does not enable it, and disables and stops any
+#      earlier enabled copy (migrate fails the conveyor.E002 check without the secret, and gunicorn, which runs no
+#      checks, would otherwise come up after a reboot on an unmigrated database answering every webhook with 503);
+#   3. once it is set: runs scripts/on-deploy FIRST, and only if that succeeds installs the unit, enables it and
+#      restarts it, so a failed deploy leaves the previous unit exactly as it was.
 #
 # The unit runs as the user who runs this script (so the venv, database and static files stay that user's).
 #
