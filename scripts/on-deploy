@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # on-deploy — bring the checkout's runtime up to date: locked dependencies, migrations, static files.
 #
-# Exit codes: 0 = steps ran (the unit must restart), 2 = error.
+# Exit status: 0 = every step ran (the unit must restart); 2 = the env file is missing; any other non-zero status is
+# the failing step's own (uv sync, migrate or collectstatic), because of set -e.
 # The env file (CONVEYOR_ENV_FILE, default ~/conf/conveyor/conveyor.env) is handed to uv with --env-file, never
 # sourced, so a value is data and not shell code.
 set -euo pipefail

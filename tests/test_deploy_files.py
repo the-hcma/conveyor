@@ -51,6 +51,48 @@ def test_an_unsafe_path_is_refused(tmp_path: Path) -> None:
     assert "cannot be put in a unit file safely" in result.stderr
 
 
+@pytest.mark.parametrize("port", ["80", "99999", "1023", "65536"])
+def test_a_port_outside_1024_to_65535_is_refused(tmp_path: Path, port: str) -> None:
+    result = _dry_run(tmp_path, CONVEYOR_PORT=port)
+    assert result.returncode == 1
+    assert "is not a port number" in result.stderr
+
+
+def test_a_dry_run_without_a_webhook_secret_says_the_unit_would_not_start(tmp_path: Path) -> None:
+    result = _dry_run(tmp_path)
+    assert "NOT started" in result.stdout
+    assert "systemctl restart" not in result.stdout
+    assert "on-deploy" not in result.stdout
+
+
+def test_on_deploy_fails_with_2_when_the_env_file_is_missing(tmp_path: Path) -> None:
+    result = subprocess.run(
+        [str(_REPO_ROOT / "scripts" / "on-deploy")],
+        env={"PATH": os.environ["PATH"], "CONVEYOR_ENV_FILE": str(tmp_path / "missing.env")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert "not found" in result.stderr
+
+
+def test_setup_service_hands_its_env_file_to_on_deploy() -> None:
+    text = _SETUP.read_text()
+    assert 'run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"' in text
+
+
+def test_an_existing_env_file_that_misses_the_host_is_reported(tmp_path: Path) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=other.example\nCONVEYOR_WEBHOOK_SECRET=x\n"
+    )
+    result = _dry_run(tmp_path)
+    assert "does not list conveyor.hcma.info" in result.stdout
+    assert "kept the existing file" in result.stdout
+
+
 @pytest.mark.parametrize("fqdn", ["bad host", "x;y", "-bad"])
 def test_a_bad_fqdn_is_refused(tmp_path: Path, fqdn: str) -> None:
     result = _dry_run(tmp_path, CONVEYOR_FQDN=fqdn)
