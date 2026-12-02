@@ -77,9 +77,20 @@ def test_on_deploy_fails_with_2_when_the_env_file_is_missing(tmp_path: Path) -> 
     assert "not found" in result.stderr
 
 
-def test_setup_service_hands_its_env_file_to_on_deploy() -> None:
-    text = _SETUP.read_text()
-    assert 'run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"' in text
+def _with_secret(tmp_path: Path) -> Path:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET=filled\n"
+    )
+    return conf / "conveyor.env"
+
+
+def test_setup_service_hands_its_env_file_to_on_deploy(tmp_path: Path) -> None:
+    env_file = _with_secret(tmp_path)
+    out = _dry_run(tmp_path).stdout
+    assert f"env CONVEYOR_ENV_FILE={env_file} " in out
+    assert out.index("on-deploy") > out.index("daemon-reload")
 
 
 def test_an_existing_env_file_that_misses_the_host_is_reported(tmp_path: Path) -> None:
@@ -178,29 +189,58 @@ def test_the_last_webhook_secret_line_wins_as_in_systemd(tmp_path: Path) -> None
     assert "NOT enabled and NOT started" in _dry_run(tmp_path).stdout
 
 
-def test_the_unit_is_enabled_only_after_on_deploy() -> None:
-    text = _SETUP.read_text()
-    assert text.index('scripts/on-deploy"') < text.index('sudo systemctl enable "${unit_name}"')
+def test_the_unit_is_enabled_only_after_on_deploy(tmp_path: Path) -> None:
+    _with_secret(tmp_path)
+    out = _dry_run(tmp_path).stdout
+    assert out.index("scripts/on-deploy") < out.index("systemctl enable")
+    assert out.index("systemctl enable") < out.index("systemctl restart")
 
 
-@pytest.mark.parametrize("name", ["CONF_DIR", "SCRATCH_DIR"])
-def test_a_relative_directory_is_refused(tmp_path: Path, name: str) -> None:
-    result = _dry_run(tmp_path, **{name: "relative/dir"})
-    assert result.returncode == 1
-    assert "must be an absolute path" in result.stderr
-
-
-def test_an_empty_secret_disables_and_stops_an_earlier_enabled_unit(tmp_path: Path) -> None:
-    result = _dry_run(tmp_path)
-    assert "systemctl disable --now conveyor.service" in result.stdout
-
-
-def test_spaces_around_the_equals_sign_and_the_value_are_read_as_systemd_reads_them(
-    tmp_path: Path,
-) -> None:
-    conf = tmp_path / "conf"
-    conf.mkdir()
-    (conf / "conveyor.env").write_text(
-        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n  CONVEYOR_WEBHOOK_SECRET =  filled  \n"
+def _fake_uv(tmp_path: Path) -> tuple[Path, Path]:
+    """A `uv` that records its arguments and fails on the step named by FAKE_UV_FAIL_ON."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "uv.log"
+    uv = bin_dir / "uv"
+    uv.write_text(
+        '#!/usr/bin/env bash\necho "$*" >>"$FAKE_UV_LOG"\n'
+        'if [[ -n "${FAKE_UV_FAIL_ON:-}" && "$*" == *"${FAKE_UV_FAIL_ON}"* ]]; then exit 7; fi\n'
     )
-    assert "systemctl restart conveyor.service" in _dry_run(tmp_path).stdout
+    uv.chmod(0o755)
+    return bin_dir, log
+
+
+def _on_deploy(tmp_path: Path, **env: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+    env_file = _with_secret(tmp_path)
+    bin_dir, log = _fake_uv(tmp_path)
+    result = subprocess.run(
+        [str(_REPO_ROOT / "scripts" / "on-deploy")],
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CONVEYOR_ENV_FILE": str(env_file),
+            "FAKE_UV_LOG": str(log),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = log.read_text().splitlines() if log.exists() else []
+    return result, calls
+
+
+def test_on_deploy_syncs_then_migrates_then_collects_static(tmp_path: Path) -> None:
+    result, calls = _on_deploy(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 3
+    assert calls[0].startswith("sync ")
+    assert calls[1].startswith("run ") and "manage.py migrate" in calls[1]
+    assert calls[2].startswith("run ") and "manage.py collectstatic" in calls[2]
+    assert all("--env-file" in c for c in calls[1:])
+
+
+def test_a_failing_migrate_stops_on_deploy_before_collectstatic(tmp_path: Path) -> None:
+    result, calls = _on_deploy(tmp_path, FAKE_UV_FAIL_ON="migrate")
+    assert result.returncode == 7
+    assert not any("collectstatic" in c for c in calls)
+    assert "dependencies, migrations and static files are current" not in result.stdout

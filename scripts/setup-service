@@ -172,6 +172,7 @@ if [[ -z "${webhook_secret}" ]]; then
   echo "      Set it, then run scripts/setup-service again."
   exit 0
 fi
+# Migrations run while the old code still serves (see the README: keep them backward compatible).
 # Deploy first: a failing on-deploy (set -e) must leave the unit not enabled, never enabled on an unmigrated database.
 run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"
 run sudo systemctl enable "${unit_name}"
