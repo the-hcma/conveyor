@@ -17,6 +17,13 @@ if [[ ! -f "${env_file}" ]]; then
   exit 2
 fi
 
+# uv gives variables already in the environment precedence over --env-file, so a stray DATABASE_URL in the caller's
+# shell would migrate a different database from the one systemd hands gunicorn. Start from the service's own settings.
+while IFS= read -r name; do
+  case "${name}" in
+    CONVEYOR_* | DATABASE_URL | DJANGO_SETTINGS_MODULE) unset "${name}" ;;
+  esac
+done < <(compgen -e)
 cd "${repo_dir}"
 uv sync --frozen --no-dev
 uv run --no-sync --env-file "${env_file}" python manage.py migrate --noinput

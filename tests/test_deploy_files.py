@@ -90,7 +90,7 @@ def test_setup_service_hands_its_env_file_to_on_deploy(tmp_path: Path) -> None:
     env_file = _with_secret(tmp_path)
     out = _dry_run(tmp_path).stdout
     assert f"env CONVEYOR_ENV_FILE={env_file} " in out
-    assert out.index("on-deploy") > out.index("daemon-reload")
+    assert out.index("on-deploy") < out.index("would install this unit")
 
 
 def test_an_existing_env_file_that_misses_the_host_is_reported(tmp_path: Path) -> None:
@@ -192,6 +192,7 @@ def test_the_last_webhook_secret_line_wins_as_in_systemd(tmp_path: Path) -> None
 def test_the_unit_is_enabled_only_after_on_deploy(tmp_path: Path) -> None:
     _with_secret(tmp_path)
     out = _dry_run(tmp_path).stdout
+    assert out.index("scripts/on-deploy") < out.index("would install this unit")
     assert out.index("scripts/on-deploy") < out.index("systemctl enable")
     assert out.index("systemctl enable") < out.index("systemctl restart")
 
@@ -203,7 +204,8 @@ def _fake_uv(tmp_path: Path) -> tuple[Path, Path]:
     log = tmp_path / "uv.log"
     uv = bin_dir / "uv"
     uv.write_text(
-        '#!/usr/bin/env bash\necho "$*" >>"$FAKE_UV_LOG"\n'
+        "#!/usr/bin/env bash\n"
+        'echo "$* db=${DATABASE_URL:-unset} k=${CONVEYOR_SECRET_KEY:-unset}" >>"$FAKE_UV_LOG"\n'
         'if [[ -n "${FAKE_UV_FAIL_ON:-}" && "$*" == *"${FAKE_UV_FAIL_ON}"* ]]; then exit 7; fi\n'
     )
     uv.chmod(0o755)
@@ -244,3 +246,12 @@ def test_a_failing_migrate_stops_on_deploy_before_collectstatic(tmp_path: Path) 
     assert result.returncode == 7
     assert not any("collectstatic" in c for c in calls)
     assert "dependencies, migrations and static files are current" not in result.stdout
+
+
+def test_inherited_application_settings_do_not_reach_the_deploy_commands(tmp_path: Path) -> None:
+    result, calls = _on_deploy(
+        tmp_path, DATABASE_URL="sqlite:////elsewhere.db", CONVEYOR_SECRET_KEY="inherited"
+    )
+    assert result.returncode == 0, result.stderr
+    assert calls
+    assert all(c.endswith("db=unset k=unset") for c in calls)

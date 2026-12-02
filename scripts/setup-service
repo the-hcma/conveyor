@@ -140,7 +140,6 @@ else
   echo "created (mode 600); secret values are not printed"
 fi
 
-echo "==> unit ${unit_dest}"
 rendered="$(sed \
   -e "s|@@OWNER@@|${owner}|g" \
   -e "s|@@REPO_DIR@@|${repo_dir}|g" \
@@ -153,28 +152,35 @@ if [[ "${rendered}" == *"@@"* ]]; then
   echo "ERROR: unit template has a placeholder this script does not fill" >&2
   exit 1
 fi
-if [[ "${dry_run}" -eq 1 ]]; then
-  echo "DRY-RUN: would install this unit:"
-  printf '%s\n' "${rendered}"
-else
-  printf '%s\n' "${rendered}" | sudo tee "${unit_dest}" >/dev/null
-fi
-run sudo systemctl daemon-reload
+
+install_unit() {
+  echo "==> unit ${unit_dest}"
+  if [[ "${dry_run}" -eq 1 ]]; then
+    echo "DRY-RUN: would install this unit:"
+    printf '%s\n' "${rendered}"
+  else
+    printf '%s\n' "${rendered}" | sudo tee "${unit_dest}" >/dev/null
+  fi
+  run sudo systemctl daemon-reload
+}
 
 webhook_secret=""
 if [[ -f "${env_file}" ]]; then
   webhook_secret="$(env_value CONVEYOR_WEBHOOK_SECRET "${env_file}")"
 fi
 if [[ -z "${webhook_secret}" ]]; then
+  install_unit
   echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: the unit is installed, NOT enabled and NOT started."
   # A unit enabled by an earlier run would otherwise come up on this empty-secret file (503 on every webhook).
   run sudo systemctl disable --now "${unit_name}"
   echo "      Set it, then run scripts/setup-service again."
   exit 0
 fi
+# Deploy BEFORE the installed unit is touched: a failing on-deploy (set -e) then leaves the previous unit, enabled
+# or not, exactly as it was, and never switches an enabled unit to an env file or database that is not migrated.
 # Migrations run while the old code still serves (see the README: keep them backward compatible).
-# Deploy first: a failing on-deploy (set -e) must leave the unit not enabled, never enabled on an unmigrated database.
 run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"
+install_unit
 run sudo systemctl enable "${unit_name}"
 run sudo systemctl restart "${unit_name}"
 echo "==> ${unit_name} restarted; gunicorn on 127.0.0.1:${port}"
