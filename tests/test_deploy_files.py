@@ -136,7 +136,7 @@ def test_the_env_file_is_never_sourced_by_on_deploy() -> None:
     assert any("--env-file" in line for line in lines)
 
 
-@pytest.mark.parametrize("value", ['""', "''", ""])
+@pytest.mark.parametrize("value", ['""', "''", "", "   ", " \t"])
 def test_a_blank_or_quoted_empty_webhook_secret_counts_as_empty(tmp_path: Path, value: str) -> None:
     conf = tmp_path / "conf"
     conf.mkdir()
@@ -193,3 +193,14 @@ def test_a_relative_directory_is_refused(tmp_path: Path, name: str) -> None:
 def test_an_empty_secret_disables_and_stops_an_earlier_enabled_unit(tmp_path: Path) -> None:
     result = _dry_run(tmp_path)
     assert "systemctl disable --now conveyor.service" in result.stdout
+
+
+def test_spaces_around_the_equals_sign_and_the_value_are_read_as_systemd_reads_them(
+    tmp_path: Path,
+) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n  CONVEYOR_WEBHOOK_SECRET =  filled  \n"
+    )
+    assert "systemctl restart conveyor.service" in _dry_run(tmp_path).stdout

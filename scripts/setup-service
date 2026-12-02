@@ -58,11 +58,12 @@ require_safe_path() {
 # env_value KEY FILE — the value of the LAST KEY= line in FILE (as systemd reads it) ("" when absent or empty).
 env_value() {
   local -r key="${1}" file="${2}"
-  local line
-  local value
-  line="$(grep "^${key}=" "${file}" | tail --lines=1 || true)"
+  local line value
+  line="$(grep --extended-regexp "^[[:space:]]*${key}[[:space:]]*=" "${file}" | tail --lines=1 || true)"
   value="${line#*=}"
-  # systemd's EnvironmentFile strips one pair of surrounding quotes, so a value of "" or '' is empty.
+  # systemd trims whitespace around an unquoted value and strips one pair of surrounding quotes.
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
   if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
     value="${BASH_REMATCH[1]}"
   fi
