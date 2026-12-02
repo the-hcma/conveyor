@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# setup-service — install and enable conveyor.service for this checkout (needs sudo to write /etc/systemd/system).
+#
+# What it does, in order:
+#   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: a generated
+#      CONVEYOR_SECRET_KEY, the host name, the sqlite path, and an EMPTY CONVEYOR_WEBHOOK_SECRET for you to fill in;
+#   2. while CONVEYOR_WEBHOOK_SECRET is empty: installs the unit but does not enable it, and disables and stops any
+#      earlier enabled copy (migrate fails the conveyor.E002 check without the secret, and gunicorn, which runs no
+#      checks, would otherwise come up after a reboot on an unmigrated database answering every webhook with 503);
+#   3. once it is set: runs scripts/on-deploy FIRST, and only if that succeeds installs the unit, enables it and
+#      restarts it, so a failed deploy leaves the previous unit exactly as it was.
+#
+# The unit runs as the user who runs this script (so the venv, database and static files stay that user's).
+#
+# Environment:
+#   CONVEYOR_FQDN     public host name (default: conveyor.hcma.info)
+#   CONVEYOR_PORT     loopback port gunicorn binds (default: 8010)
+#   CONF_DIR          directory of the env file (default: ~/conf/conveyor)
+#   SCRATCH_DIR       directory of the sqlite database, dedicated to conveyor and made mode 700; not under
+#                     /tmp or /var/tmp, which the unit's PrivateTmp hides (default: ~/scratch/conveyor)
+#   CONVEYOR_PRIVATE_TMP_DIRS  the directories PrivateTmp hides (default: "/tmp /var/tmp"; tests clear it)
+#
+# Usage: scripts/setup-service [--dry-run] [-h|--help]
+set -euo pipefail
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly repo_dir
+readonly unit_name="conveyor.service"
+readonly unit_template="${repo_dir}/etc/systemd/${unit_name}"
+readonly unit_dest="/etc/systemd/system/${unit_name}"
+# Paths are substituted into the unit, so only plain path characters are accepted.
+readonly safe_path_re='^[A-Za-z0-9_./-]+$'
+
+dry_run=0
+
+usage() {
+  sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
+}
+
+run() {
+  if [[ "${dry_run}" -eq 1 ]]; then
+    echo "DRY-RUN: $*"
+  else
+    "$@"
+  fi
+}
+
+require_safe_path() {
+  local -r label="${1}" value="${2}"
+  if [[ ! "${value}" =~ ${safe_path_re} ]]; then
+    echo "ERROR: ${label} '${value}' has characters that cannot be put in a unit file safely" >&2
+    exit 1
+  fi
+  if [[ "${value}" != /* ]]; then
+    echo "ERROR: ${label} '${value}' must be an absolute path" >&2
+    exit 1
+  fi
+}
+
+# env_value KEY FILE — the value of the LAST KEY= line in FILE (as systemd reads it) ("" when absent or empty).
+env_value() {
+  local -r key="${1}" file="${2}"
+  local line value
+  line="$(grep --extended-regexp "^[[:space:]]*${key}[[:space:]]*=" "${file}" | tail --lines=1 || true)"
+  value="${line#*=}"
+  # systemd trims whitespace around an unquoted value and strips one pair of surrounding quotes.
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  fi
+  printf '%s' "${value}"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run) dry_run=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+done
+
+owner="$(id -un)"
+home_dir="${HOME}"
+fqdn="${CONVEYOR_FQDN:-conveyor.hcma.info}"
+port="${CONVEYOR_PORT:-8010}"
+conf_dir="${CONF_DIR:-${home_dir}/conf/conveyor}"
+scratch_dir="${SCRATCH_DIR:-${home_dir}/scratch/conveyor}"
+env_file="${conf_dir}/conveyor.env"
+readonly owner home_dir fqdn port conf_dir scratch_dir env_file
+
+require_safe_path "user name" "/${owner}"
+for pair in "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" "SCRATCH_DIR:${scratch_dir}"; do
+  require_safe_path "${pair%%:*}" "${pair#*:}"
+done
+# The unit runs with PrivateTmp=true, so gunicorn sees its own /tmp and /var/tmp: a database migrated there by
+# on-deploy would be invisible to the service.
+read -r -a private_tmp_dirs <<<"${CONVEYOR_PRIVATE_TMP_DIRS-/tmp /var/tmp}"
+for hidden in "${private_tmp_dirs[@]}"; do
+  if [[ "${scratch_dir}" == "${hidden}" || "${scratch_dir}" == "${hidden}/"* ]]; then
+    echo "ERROR: SCRATCH_DIR '${scratch_dir}' is under ${hidden}, which the unit's PrivateTmp hides from gunicorn" >&2
+    exit 1
+  fi
+done
+if [[ ! "${fqdn}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
+  echo "ERROR: CONVEYOR_FQDN '${fqdn}' is not a host name" >&2
+  exit 1
+fi
+if [[ ! "${port}" =~ ^[0-9]{4,5}$ ]] || ((10#${port} < 1024 || 10#${port} > 65535)); then
+  echo "ERROR: CONVEYOR_PORT '${port}' is not a port number from 1024 to 65535" >&2
+  exit 1
+fi
+
+if [[ ! -x "${repo_dir}/.venv/bin/gunicorn" ]]; then
+  echo "NOTE: ${repo_dir}/.venv/bin/gunicorn is missing; running uv sync first"
+  run bash -c "cd '${repo_dir}' && uv sync --frozen --no-dev"
+fi
+
+echo "==> env file ${env_file}"
+# The sqlite database (webhook payloads, sessions) lives here: the directory is conveyor's own and owner-only, on
+# every run, because SQLite creates the file with the process umask (0644 under the usual 022).
+run mkdir -p "${scratch_dir}"
+run chmod 700 "${scratch_dir}"
+if [[ -f "${env_file}" ]]; then
+  echo "kept the existing file"
+  if [[ ",$(env_value CONVEYOR_ALLOWED_HOSTS "${env_file}")," != *",${fqdn},"* ]]; then
+    echo "NOTE: CONVEYOR_ALLOWED_HOSTS in ${env_file} does not list ${fqdn}; an existing file is never rewritten, edit it by hand"
+  fi
+elif [[ "${dry_run}" -eq 1 ]]; then
+  echo "DRY-RUN: would create ${env_file} (mode 600) with a generated CONVEYOR_SECRET_KEY"
+else
+  (
+    umask 077
+    mkdir -p "${conf_dir}"
+    secret_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
+    {
+      echo "CONVEYOR_DEBUG=0"
+      echo "CONVEYOR_SECRET_KEY=${secret_key}"
+      echo "CONVEYOR_ALLOWED_HOSTS=${fqdn}"
+      echo "CONVEYOR_CSRF_TRUSTED_ORIGINS=https://${fqdn}"
+      echo "DATABASE_URL=sqlite:///${scratch_dir}/db.sqlite3"
+      echo "# Fill in with the GitHub App webhook secret; the service is not started while this is empty."
+      echo "CONVEYOR_WEBHOOK_SECRET="
+    } >"${env_file}"
+  )
+  echo "created (mode 600); secret values are not printed"
+fi
+
+rendered="$(sed \
+  -e "s|@@OWNER@@|${owner}|g" \
+  -e "s|@@REPO_DIR@@|${repo_dir}|g" \
+  -e "s|@@HOME_DIR@@|${home_dir}|g" \
+  -e "s|@@ENV_FILE@@|${env_file}|g" \
+  -e "s|@@PORT@@|${port}|g" \
+  "${unit_template}")"
+readonly rendered
+if [[ "${rendered}" == *"@@"* ]]; then
+  echo "ERROR: unit template has a placeholder this script does not fill" >&2
+  exit 1
+fi
+
+install_unit() {
+  echo "==> unit ${unit_dest}"
+  if [[ "${dry_run}" -eq 1 ]]; then
+    echo "DRY-RUN: would install this unit:"
+    printf '%s\n' "${rendered}"
+  else
+    printf '%s\n' "${rendered}" | sudo tee "${unit_dest}" >/dev/null
+  fi
+  run sudo systemctl daemon-reload
+}
+
+webhook_secret=""
+if [[ -f "${env_file}" ]]; then
+  webhook_secret="$(env_value CONVEYOR_WEBHOOK_SECRET "${env_file}")"
+fi
+if [[ -z "${webhook_secret}" ]]; then
+  install_unit
+  echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: the unit is installed, NOT enabled and NOT started."
+  # A unit enabled by an earlier run would otherwise come up on this empty-secret file (503 on every webhook).
+  run sudo systemctl disable --now "${unit_name}"
+  echo "      Set it, then run scripts/setup-service again."
+  exit 0
+fi
+# Deploy BEFORE the installed unit is touched: a failing on-deploy (set -e) then leaves the previous unit, enabled
+# or not, exactly as it was, and never switches an enabled unit to an env file or database that is not migrated.
+# Migrations run while the old code still serves (see the README: keep them backward compatible).
+run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"
+install_unit
+run sudo systemctl enable "${unit_name}"
+run sudo systemctl restart "${unit_name}"
+echo "==> ${unit_name} restarted; gunicorn on 127.0.0.1:${port}"

@@ -1,26 +1,13 @@
 # conveyor
 
-An org GitHub App plus an always-on **Django** service that owns the
-`merge → release → production` pipeline for `the-hcma`.
+An org GitHub App plus an always-on **Django** service that owns the `merge → release → production` pipeline for `the-hcma`.
 
-- **The App** — one org-owned GitHub App (`Conveyor`), installed on selected repos,
-  minting per-run repo-scoped tokens for release-PR creation and CD.
-- **The service** — receives GitHub webhooks, keeps a configurable recent window
-  queryable in Postgres, streams every delivery to **Redpanda** for durable
-  long-retention replay, lets other systems **subscribe** by repo + event type
-  (Kafka topics or a cursor **pull API**), and runs **pre-configured actions** on
-  matching events (e.g. `release` published → publish the release + advance
-  production to the new version, behind the existing protected-environment
-  reviewer gate).
+- **The App** — one org-owned GitHub App (`Conveyor`), installed on selected repos, minting per-run repo-scoped tokens for release-PR creation and CD.
+- **The service** — receives GitHub webhooks, keeps a configurable recent window queryable in Postgres, streams every delivery to **Redpanda** for durable long-retention replay, lets other systems **subscribe** by repo + event type (Kafka topics or a cursor **pull API**), and runs **pre-configured actions** on matching events (e.g. `release` published → publish the release + advance production to the new version, behind the existing protected-environment reviewer gate).
 
 ## Status
 
-Bootstrapping. See **[the-hcma/conveyor#1](https://github.com/the-hcma/conveyor/issues/1)**
-for the full design, phases, and milestones. Predecessors:
-[repository-helpers#607](https://github.com/the-hcma/repository-helpers/issues/607)
-(the App) and
-[repository-helpers#374](https://github.com/the-hcma/repository-helpers/issues/374)
-(webhook wake layer) — both closed and folded in here.
+Bootstrapping. See **[the-hcma/conveyor#1](https://github.com/the-hcma/conveyor/issues/1)** for the full design, phases, and milestones. Predecessors: [repository-helpers#607](https://github.com/the-hcma/repository-helpers/issues/607) (the App) and [repository-helpers#374](https://github.com/the-hcma/repository-helpers/issues/374) (webhook wake layer) — both closed and folded in here.
 
 ## Architecture (target)
 
@@ -55,9 +42,23 @@ Local CI gate (from a repository-helpers clone):
 "${REPOSITORY_HELPERS_DIR:-$HOME/work/ai/repository-helpers}/scripts/dev/pre-pr-checks"
 ```
 
-Ground rules for contributors (human or agent) live in
-**[AGENTS.md](./AGENTS.md)** and **[.cursor/rules/](./.cursor/rules/)** — read both
-at the start of every session.
+Ground rules for contributors (human or agent) live in **[AGENTS.md](./AGENTS.md)** and **[.cursor/rules/](./.cursor/rules/)** — read both at the start of every session.
+
+## Deploying on a host (systemd)
+
+`scripts/setup-service` installs `conveyor.service` (gunicorn on `127.0.0.1:8010`, behind the host's reverse proxy: nginx on tron, Caddy on the original target host) for this checkout:
+
+```bash
+scripts/setup-service --dry-run   # show what it would do; changes nothing
+scripts/setup-service             # needs sudo for /etc/systemd/system
+```
+
+- It creates `~/conf/conveyor/conveyor.env` (mode 600) once, with a generated `CONVEYOR_SECRET_KEY`, the host name and a sqlite path under `~/scratch/conveyor`. Secret values are never printed.
+- `CONVEYOR_WEBHOOK_SECRET` starts empty. While it is empty the unit is installed but neither enabled nor started: `migrate` fails the `conveyor.E002` check without it, and gunicorn, which runs no checks, would otherwise come up after a reboot on an unmigrated database and answer every webhook with 503. Fill it in and run `scripts/setup-service` again.
+- `scripts/on-deploy` runs `uv sync --frozen --no-dev`, `migrate` and `collectstatic`, handing the env file to `uv --env-file` (it is never sourced).
+- The unit runs as the user who runs the script. `CONVEYOR_PORT` (1024 to 65535) and `CONF_DIR` change by running the script again with the variable set; `CONVEYOR_FQDN` (default `conveyor.hcma.info`) and `SCRATCH_DIR` (a directory dedicated to conveyor, made mode 700 on every run because it holds the sqlite database) only choose the first env file's contents, because an existing env file is never rewritten (the script says so when its `CONVEYOR_ALLOWED_HOSTS` misses the host), so edit it by hand.
+- `scripts/on-deploy` migrates before the restart swaps the code, so for a short window the old code runs against the new schema. Keep migrations backward compatible with the code that is still serving (add, do not drop or rename, in one release): stopping the unit for every deploy would be webhook downtime, and GitHub redelivers a failed delivery.
+- Nothing serves `STATIC_ROOT` yet (gunicorn does not, and whitenoise is not installed), so the admin renders without its CSS until the proxy or whitenoise serves `staticfiles/`.
 
 ## License
 
