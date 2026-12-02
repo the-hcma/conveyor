@@ -20,7 +20,7 @@ def _dry_run(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
         "HOME": str(tmp_path),
         "CONF_DIR": str(tmp_path / "conf"),
         "SCRATCH_DIR": str(tmp_path / "scratch"),
-        # pytest's tmp_path is under /tmp on Linux, which the real default refuses for the state dir.
+        # tmp_path is under /tmp on Linux, which the real default refuses as a state directory.
         "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
     }
     return subprocess.run(
