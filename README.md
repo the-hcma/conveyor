@@ -46,7 +46,7 @@ Ground rules for contributors (human or agent) live in **[AGENTS.md](./AGENTS.md
 
 ## Deploying on a host (systemd)
 
-`scripts/setup-service` installs `conveyor.service` (gunicorn on `127.0.0.1:8010`, behind a reverse proxy: nginx on tron) for this checkout:
+`scripts/setup-service` installs `conveyor.service` (gunicorn on `127.0.0.1:8010`, behind the host's reverse proxy: nginx on tron, Caddy on the original target host) for this checkout:
 
 ```bash
 scripts/setup-service --dry-run   # show what it would do; changes nothing

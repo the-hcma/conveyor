@@ -35,7 +35,7 @@ Design constraint carried from repository-helpers#374: **webhooks are a schedule
 - **Python ≥ 3.12**, **Django**. Dependency + venv management via **`uv`** (`pyproject.toml` + `uv.lock`, both committed and kept in sync).
 - **Redpanda** (Kafka API) is the durable event log; producer/consumer code uses **`confluent-kafka`** (`confluent-kafka-python`).
 - **Postgres** is the primary datastore (SQLite only for throwaway local spikes).
-- Runtime services: `conveyor.service` (web, gunicorn), `conveyor-worker.service` (action-engine Redpanda consumer), `redpanda.service`, behind **Caddy**.
+- Runtime services: `conveyor.service` (web, gunicorn), `conveyor-worker.service` (action-engine Redpanda consumer), `redpanda.service`, behind a reverse proxy: **Caddy** on the original target host, nginx on `tron` (`the-hcma/home` `nginx/conf/nginx.conf`).
 - No committed secrets. All credentials come from the environment / host — see `.cursor/rules/no-secret-exposure.mdc`. `.env.example` documents the keys.
 
 ---

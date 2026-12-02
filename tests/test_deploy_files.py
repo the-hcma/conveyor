@@ -159,3 +159,21 @@ def test_a_set_webhook_secret_enables_deploys_and_restarts(tmp_path: Path) -> No
     assert f"CONVEYOR_ENV_FILE={conf}/conveyor.env" in result.stdout
     assert "systemctl restart conveyor.service" in result.stdout
     assert "s3cret" not in result.stdout
+
+
+def test_the_last_webhook_secret_line_wins_as_in_systemd(tmp_path: Path) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET=\nCONVEYOR_WEBHOOK_SECRET=filled\n"
+    )
+    assert "systemctl restart conveyor.service" in _dry_run(tmp_path).stdout
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET=filled\nCONVEYOR_WEBHOOK_SECRET=\n"
+    )
+    assert "NOT enabled and NOT started" in _dry_run(tmp_path).stdout
+
+
+def test_the_unit_is_enabled_only_after_on_deploy() -> None:
+    text = _SETUP.read_text()
+    assert text.index('scripts/on-deploy"') < text.index('sudo systemctl enable "${unit_name}"')
