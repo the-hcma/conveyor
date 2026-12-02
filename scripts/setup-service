@@ -4,9 +4,11 @@
 # What it does, in order:
 #   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: a generated
 #      CONVEYOR_SECRET_KEY, the host name, the sqlite path, and an EMPTY CONVEYOR_WEBHOOK_SECRET for you to fill in;
-#   2. renders etc/systemd/conveyor.service and installs it, enables it;
-#   3. runs scripts/on-deploy and starts (restarts) the unit, but only when CONVEYOR_WEBHOOK_SECRET is set, because
-#      every manage.py command fails the conveyor.E002 check without it.
+#   2. renders etc/systemd/conveyor.service and installs it;
+#   3. when CONVEYOR_WEBHOOK_SECRET is set: enables the unit, runs scripts/on-deploy and restarts it. While it is empty
+#      the unit is installed but neither enabled nor started: migrate fails the conveyor.E002 check without the
+#      secret, and gunicorn (which runs no checks) would otherwise come up after a reboot on an unmigrated database
+#      answering every webhook with 503.
 #
 # The unit runs as the user who runs this script (so the venv, database and static files stay that user's).
 #
@@ -53,8 +55,14 @@ require_safe_path() {
 env_value() {
   local -r key="${1}" file="${2}"
   local line
+  local value
   line="$(grep --max-count=1 "^${key}=" "${file}" || true)"
-  printf '%s' "${line#*=}"
+  value="${line#*=}"
+  # systemd's EnvironmentFile strips one pair of surrounding quotes, so a value of "" or '' is empty.
+  if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+    value="${BASH_REMATCH[1]}"
+  fi
+  printf '%s' "${value}"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -147,17 +155,17 @@ else
   printf '%s\n' "${rendered}" | sudo tee "${unit_dest}" >/dev/null
 fi
 run sudo systemctl daemon-reload
-run sudo systemctl enable "${unit_name}"
 
 webhook_secret=""
 if [[ -f "${env_file}" ]]; then
   webhook_secret="$(env_value CONVEYOR_WEBHOOK_SECRET "${env_file}")"
 fi
 if [[ -z "${webhook_secret}" ]]; then
-  echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: the unit is installed and enabled, NOT started."
+  echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: the unit is installed, NOT enabled and NOT started."
   echo "      Set it, then run scripts/setup-service again."
   exit 0
 fi
+run sudo systemctl enable "${unit_name}"
 run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"
 run sudo systemctl restart "${unit_name}"
 echo "==> ${unit_name} restarted; gunicorn on 127.0.0.1:${port}"

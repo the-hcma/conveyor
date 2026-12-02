@@ -54,9 +54,9 @@ scripts/setup-service             # needs sudo for /etc/systemd/system
 ```
 
 - It creates `~/conf/conveyor/conveyor.env` (mode 600) once, with a generated `CONVEYOR_SECRET_KEY`, the host name and a sqlite path under `~/scratch/conveyor`. Secret values are never printed.
-- `CONVEYOR_WEBHOOK_SECRET` starts empty. While it is empty the unit is installed and enabled but not started, because every `manage.py` command fails the `conveyor.E002` check without it. Fill it in and run `scripts/setup-service` again.
+- `CONVEYOR_WEBHOOK_SECRET` starts empty. While it is empty the unit is installed but neither enabled nor started: `migrate` fails the `conveyor.E002` check without it, and gunicorn, which runs no checks, would otherwise come up after a reboot on an unmigrated database and answer every webhook with 503. Fill it in and run `scripts/setup-service` again.
 - `scripts/on-deploy` runs `uv sync --frozen --no-dev`, `migrate` and `collectstatic`, handing the env file to `uv --env-file` (it is never sourced).
-- The unit runs as the user who runs the script. `CONVEYOR_FQDN` (default `conveyor.hcma.info`), `CONVEYOR_PORT` (1024 to 65535), `CONF_DIR` and `SCRATCH_DIR` override the defaults; an existing env file is never rewritten, so edit it by hand to change them later.
+- The unit runs as the user who runs the script. `CONVEYOR_PORT` (1024 to 65535) and `CONF_DIR` change by running the script again with the variable set; `CONVEYOR_FQDN` (default `conveyor.hcma.info`) and `SCRATCH_DIR` only choose the first env file's contents, because an existing env file is never rewritten (the script says so when its `CONVEYOR_ALLOWED_HOSTS` misses the host), so edit it by hand.
 - Nothing serves `STATIC_ROOT` yet (gunicorn does not, and whitenoise is not installed), so the admin renders without its CSS until the proxy or whitenoise serves `staticfiles/`.
 
 ## License

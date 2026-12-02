@@ -134,3 +134,28 @@ def test_the_env_file_is_never_sourced_by_on_deploy() -> None:
     ]
     assert not [line for line in lines if re.match(r"\s*(source|\.)\s", line)]
     assert any("--env-file" in line for line in lines)
+
+
+@pytest.mark.parametrize("value", ['""', "''", ""])
+def test_a_blank_or_quoted_empty_webhook_secret_counts_as_empty(tmp_path: Path, value: str) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        f"CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET={value}\n"
+    )
+    result = _dry_run(tmp_path)
+    assert "NOT enabled and NOT started" in result.stdout
+    assert "systemctl enable" not in result.stdout
+
+
+def test_a_set_webhook_secret_enables_deploys_and_restarts(tmp_path: Path) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_WEBHOOK_SECRET='s3cret'\n"
+    )
+    result = _dry_run(tmp_path)
+    assert "systemctl enable conveyor.service" in result.stdout
+    assert f"CONVEYOR_ENV_FILE={conf}/conveyor.env" in result.stdout
+    assert "systemctl restart conveyor.service" in result.stdout
+    assert "s3cret" not in result.stdout
