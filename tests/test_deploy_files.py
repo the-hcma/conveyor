@@ -20,6 +20,8 @@ def _dry_run(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
         "HOME": str(tmp_path),
         "CONF_DIR": str(tmp_path / "conf"),
         "SCRATCH_DIR": str(tmp_path / "scratch"),
+        # pytest's tmp_path is under /tmp on Linux, which the real default refuses for the state dir.
+        "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
     }
     return subprocess.run(
         [str(_SETUP), "--dry-run"],
@@ -137,14 +139,14 @@ def test_the_unit_uses_only_placeholders_the_script_fills() -> None:
         assert f"s|{placeholder}|" in script, placeholder
 
 
-def test_the_env_file_is_never_sourced_by_on_deploy() -> None:
+def test_the_env_file_is_never_sourced_or_expanded_by_on_deploy() -> None:
     lines = [
         line
         for line in (_REPO_ROOT / "scripts" / "on-deploy").read_text().splitlines()
         if not line.lstrip().startswith("#")
     ]
-    assert not [line for line in lines if re.match(r"\s*(source|\.)\s", line)]
-    assert any("--env-file" in line for line in lines)
+    assert not [line for line in lines if re.match(r"\s*(source|eval|\.)\s", line)]
+    assert not [line for line in lines if "--env-file" in line]
 
 
 @pytest.mark.parametrize("value", ['""', "''", "", "   ", " \t"])
@@ -238,7 +240,7 @@ def test_on_deploy_syncs_then_migrates_then_collects_static(tmp_path: Path) -> N
     assert calls[0].startswith("sync ")
     assert calls[1].startswith("run ") and "manage.py migrate" in calls[1]
     assert calls[2].startswith("run ") and "manage.py collectstatic" in calls[2]
-    assert all("--env-file" in c for c in calls[1:])
+    assert not any("--env-file" in c for c in calls)
 
 
 def test_a_failing_migrate_stops_on_deploy_before_collectstatic(tmp_path: Path) -> None:
@@ -291,3 +293,37 @@ def test_the_state_directory_is_made_owner_only_on_every_run(tmp_path: Path) -> 
     out = _dry_run(tmp_path).stdout
     assert f"chmod 700 {tmp_path}/scratch" in out
     assert out.index("mkdir -p") < out.index("chmod 700")
+
+
+def test_on_deploy_reads_the_env_file_literally_like_systemd(tmp_path: Path) -> None:
+    env_file = tmp_path / "conf" / "conveyor.env"
+    env_file.parent.mkdir()
+    env_file.write_text(
+        "DB_NAME=production\n"
+        "DATABASE_URL=sqlite:////state/${DB_NAME}.sqlite3\n"
+        "CONVEYOR_SECRET_KEY = 'quoted key'\n"
+        "# CONVEYOR_DEBUG=1\n"
+    )
+    bin_dir, log = _fake_uv(tmp_path)
+    result = subprocess.run(
+        [str(_REPO_ROOT / "scripts" / "on-deploy")],
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CONVEYOR_ENV_FILE": str(env_file),
+            "FAKE_UV_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text().splitlines()
+    assert all("db=sqlite:////state/${DB_NAME}.sqlite3 " in c for c in calls)
+    assert all(c.endswith("k=quoted key") for c in calls)
+
+
+@pytest.mark.parametrize("scratch", ["/tmp/conveyor", "/var/tmp/conveyor", "/tmp"])
+def test_a_state_directory_hidden_by_private_tmp_is_refused(tmp_path: Path, scratch: str) -> None:
+    result = _dry_run(tmp_path, SCRATCH_DIR=scratch, CONVEYOR_PRIVATE_TMP_DIRS="/tmp /var/tmp")
+    assert result.returncode == 1
+    assert "PrivateTmp hides" in result.stderr

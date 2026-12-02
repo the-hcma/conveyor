@@ -3,8 +3,8 @@
 #
 # Exit status: 0 = every step ran (the unit must restart); 2 = the env file is missing; any other non-zero status is
 # the failing step's own (uv sync, migrate or collectstatic), because of set -e.
-# The env file (CONVEYOR_ENV_FILE, default ~/conf/conveyor/conveyor.env) is handed to uv with --env-file, never
-# sourced, so a value is data and not shell code.
+# The env file (CONVEYOR_ENV_FILE, default ~/conf/conveyor/conveyor.env) is parsed line by line and exported
+# literally, never sourced, so a value is data and not shell code.
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,15 +17,30 @@ if [[ ! -f "${env_file}" ]]; then
   exit 2
 fi
 
-# uv gives variables already in the environment precedence over --env-file, so a stray DATABASE_URL in the caller's
-# shell would migrate a different database from the one systemd hands gunicorn. Start from the service's own settings.
+# Start from the service's own settings: drop what the caller's shell may have exported, then load the env file
+# LITERALLY, the way systemd's EnvironmentFile= does (no ${VAR} expansion, one pair of surrounding quotes stripped).
+# uv --env-file is not used because it expands ${VAR}, so a migration could target a different database from the
+# one gunicorn opens. The file is parsed line by line and never sourced.
 while IFS= read -r name; do
   case "${name}" in
     CONVEYOR_* | DATABASE_URL | DJANGO_SETTINGS_MODULE) unset "${name}" ;;
   esac
 done < <(compgen -e)
+readonly line_re='^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$'
+while IFS= read -r line || [[ -n "${line}" ]]; do
+  if [[ "${line}" =~ ${line_re} ]]; then
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    value="${value#"${value%%[![:space:]]*}"}"
+    value="${value%"${value##*[![:space:]]}"}"
+    if [[ "${value}" =~ ^\"(.*)\"$ || "${value}" =~ ^\'(.*)\'$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    fi
+    export "${key}=${value}"
+  fi
+done <"${env_file}"
 cd "${repo_dir}"
 uv sync --frozen --no-dev
-uv run --no-sync --env-file "${env_file}" python manage.py migrate --noinput
-uv run --no-sync --env-file "${env_file}" python manage.py collectstatic --noinput
+uv run --no-sync python manage.py migrate --noinput
+uv run --no-sync python manage.py collectstatic --noinput
 echo "on-deploy: dependencies, migrations and static files are current"

@@ -16,8 +16,9 @@
 #   CONVEYOR_FQDN     public host name (default: conveyor.hcma.info)
 #   CONVEYOR_PORT     loopback port gunicorn binds (default: 8010)
 #   CONF_DIR          directory of the env file (default: ~/conf/conveyor)
-#   SCRATCH_DIR       directory of the sqlite database, dedicated to conveyor and made mode 700
-#                     (default: ~/scratch/conveyor)
+#   SCRATCH_DIR       directory of the sqlite database, dedicated to conveyor and made mode 700; not under
+#                     /tmp or /var/tmp, which the unit's PrivateTmp hides (default: ~/scratch/conveyor)
+#   CONVEYOR_PRIVATE_TMP_DIRS  the directories PrivateTmp hides (default: "/tmp /var/tmp"; tests clear it)
 #
 # Usage: scripts/setup-service [--dry-run] [-h|--help]
 set -euo pipefail
@@ -99,6 +100,15 @@ readonly owner home_dir fqdn port conf_dir scratch_dir env_file
 require_safe_path "user name" "/${owner}"
 for pair in "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" "SCRATCH_DIR:${scratch_dir}"; do
   require_safe_path "${pair%%:*}" "${pair#*:}"
+done
+# The unit runs with PrivateTmp=true, so gunicorn sees its own /tmp and /var/tmp: a database migrated there by
+# on-deploy would be invisible to the service.
+read -r -a private_tmp_dirs <<<"${CONVEYOR_PRIVATE_TMP_DIRS-/tmp /var/tmp}"
+for hidden in "${private_tmp_dirs[@]}"; do
+  if [[ "${scratch_dir}" == "${hidden}" || "${scratch_dir}" == "${hidden}/"* ]]; then
+    echo "ERROR: SCRATCH_DIR '${scratch_dir}' is under ${hidden}, which the unit's PrivateTmp hides from gunicorn" >&2
+    exit 1
+  fi
 done
 if [[ ! "${fqdn}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]; then
   echo "ERROR: CONVEYOR_FQDN '${fqdn}' is not a host name" >&2
