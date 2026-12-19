@@ -8,18 +8,12 @@ name: CI
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
-    branches-ignore:
-      - '**/graphite-base/**'
-  push:
-    branches-ignore:
-      - 'gh-readonly-queue/**'
-      - main
-      - '**/graphite-base/**'
   workflow_dispatch:
   merge_group:
 
-# push and pull_request must not share a concurrency group: cancel-in-progress
-# would leave CANCELLED required checks on the PR commit and block merge.
+# Cancel in-progress reruns for the same trigger only. pull_request actions are
+# split (opened/synchronize vs edited) so review-bot description patches do not
+# cancel an in-flight test run for the same commit.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.event.action || github.event_name }}
   cancel-in-progress: true
@@ -28,6 +22,18 @@ permissions:
   contents: read
 
 jobs:
+  signed-commits:
+    name: Signed commits
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pinned image (never -latest) recognized natively by actionlint 1.7.12 without
+    # requiring a consumer .github/actionlint.yaml allowlist entry (#928).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: the-hcma/repository-helpers/actions/check-signed-commits@612748d0daee7517097fdbb5bee7b4a00643f49f
+
   guard:
     name: Guard
     permissions:
@@ -53,31 +59,14 @@ jobs:
             echo "state=$state" >> "$GITHUB_OUTPUT"
       - id: set-skip
         env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.head_ref || github.ref_name }}
           PR_STATE: ${{ steps.pr-state.outputs.state }}
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_ACTION: ${{ github.event.action }}
-          SENDER_LOGIN: ${{ github.event.sender.login }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          # Skip Graphite MQ staging branches and already-merged PR restacks.
-          # GitHub's native merge queue uses merge_group events — those MUST run.
-          if [[ "$HEAD_REF" == gtmq_merge_* ]] || [[ "$PR_STATE" == "MERGED" ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          # Skip push CI when an open PR already covers this branch.
-          if [[ "$EVENT_NAME" == "push" ]]; then
-            branch="${GITHUB_REF#refs/heads/}"
-            count=0
-            if c="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$branch" --state open --json number --jq 'length' 2>/dev/null)"; then
-              count="$c"
-            fi
-            if [[ "$count" -gt 0 ]]; then
-              echo "skip=true" >> "$GITHUB_OUTPUT"
-              echo "Push CI skipped: open PR exists"
-              exit 0
-            fi
+          # Skip only when the triggering PR is already merged. A late event
+          # or a run that starts after the merge would otherwise repeat CI.
+          # A restacked next branch has its own open PR, so its CI still runs.
+          if [[ "$PR_STATE" == "MERGED" ]]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           echo "skip=false" >> "$GITHUB_OUTPUT"
 

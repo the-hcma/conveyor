@@ -69,7 +69,7 @@ Design constraint carried from repository-helpers#374: **webhooks are a schedule
 
 - Stacking backend: **`gh-stack`** (see `.github/stacking-tool`). Follow the canonical gh-stack skill in repository-helpers (`${rh}/.cursor/skills/gh-stack/SKILL.md`).
 - Never work directly on `main`. One logical change per branch / commit.
-- **Before opening or submitting a PR**, run **`"${rh}/scripts/dev/pre-pr-checks"`** from your feature worktree (must exit 0), then submit with bare **`gh stack submit --auto`** from the same worktree. Do not use `submit-stack` from a consumer repo.
+- **Before opening or submitting a PR**, run **`"${rh}/scripts/dev/pre-pr-checks"`** from your feature worktree (must exit 0), then submit with **`"${rh}/scripts/dev/submit-stack"`** from the same worktree. A bare **`gh stack submit --auto --open`** is the fallback after that gate.
 - Apply `ruff format` before the gate; commit format-only diffs before submit.
 - Follow **Conventional Commits**: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
 - **Commit identity:** follow `${rh}/.cursor/rules/git-commit-identity.mdc` — no `Co-authored-by:` or agent/machine trailers, and verify commit signing (`commit.gpgsign` / `user.signingkey`) plus `~/.cursor/cli-config.json` attribution before committing.
@@ -99,3 +99,12 @@ Run `"${rh}/scripts/github-repo-lint" --repo the-hcma/conveyor --suggest` after 
 ## CI Checks (all must pass)
 
 Run locally via `"${rh}/scripts/dev/pre-pr-checks"` before every PR. No PR merges with a failing CI check. No exceptions.
+
+## Review workflow
+
+Ship a PR with the repository-helpers tools, never with hand-rolled `gh` calls (`rh="${REPOSITORY_HELPERS_DIR:-$HOME/work/ai/repository-helpers}"`):
+
+1. Before each push batch run `"${rh}/scripts/dev/pre-pr-checks"` from your stack worktree and require exit 0. Submit with `"${rh}/scripts/dev/submit-stack"`.
+2. After CI is green run `"${rh}/scripts/wait-for-agent-review" loop --pr <n>`. On exit 3 it prints the exact `reply-thread` / `reply-comment` and `resolve-thread` / `resolve-comment` command for each pending item: fix all of them, run `pre-pr-checks` and push once for the whole round (every push starts a CodeRabbit review and its hourly allowance is small), then reply to each item with that command and resolve it. Never resolve without replying, and reply with those commands, not `gh pr comment` or `gh api graphql`: a top-level PR comment is only linked to its feedback by the `(In reply to <url>)` text `reply-comment` writes, so a hand-rolled reply leaves the loop exiting 3 on the same item. Exit 3 ends the loop, and replying and resolving does not restart it: after you push the fixes, run `loop --pr <n>` again and repeat until it ends with exit 0 on the current head. A round-cap or silent-reviewer completion note only gives the reason it stopped waiting: it never replaces exit 0, so a non-zero exit with such a note is a failure to report, not a completion.
+3. Once the loop has completed on the current head, merge only with `"${rh}/scripts/dev/merge-stack" --pr <n>`, and only after the user says to merge. Never run `gh pr merge` or `gh stack merge` by hand: `merge-stack` refuses a PR with any unresolved review thread, answered or not.
+4. The canonical playbook is `${rh}/.agents/skills/ship-and-review/SKILL.md`; when this block and the playbook disagree, follow the playbook.
