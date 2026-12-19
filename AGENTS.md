@@ -69,7 +69,7 @@ Design constraint carried from repository-helpers#374: **webhooks are a schedule
 
 - Stacking backend: **`gh-stack`** (see `.github/stacking-tool`). Follow the canonical gh-stack skill in repository-helpers (`${rh}/.cursor/skills/gh-stack/SKILL.md`).
 - Never work directly on `main`. One logical change per branch / commit.
-- **Before opening or submitting a PR**, run **`"${rh}/scripts/dev/pre-pr-checks"`** from your feature worktree (must exit 0), then submit with bare **`gh stack submit --auto`** from the same worktree. Do not use `submit-stack` from a consumer repo.
+- **Before opening or submitting a PR**, run **`"${rh}/scripts/dev/pre-pr-checks"`** from your feature worktree (must exit 0), then submit with **`"${rh}/scripts/dev/submit-stack"`** from the same worktree. A bare **`gh stack submit --auto --open`** is the fallback after that gate.
 - Apply `ruff format` before the gate; commit format-only diffs before submit.
 - Follow **Conventional Commits**: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`.
 - **Commit identity:** follow `${rh}/.cursor/rules/git-commit-identity.mdc` — no `Co-authored-by:` or agent/machine trailers, and verify commit signing (`commit.gpgsign` / `user.signingkey`) plus `~/.cursor/cli-config.json` attribution before committing.
