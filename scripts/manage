@@ -28,8 +28,18 @@ unit_args=(
 )
 for name in secret-key webhook-secret; do
   file="${cred_dir}/${name}.cred"
-  if [[ -f "${file}" ]] || sudo test -f "${file}"; then
-    unit_args+=("--property=LoadCredentialEncrypted=${name}:${file}")
+  if [[ -x "${cred_dir}" ]]; then
+    answer="$([[ -f "${file}" ]] && echo present || echo absent)"
+  else
+    answer="$(sudo sh -c 'if [ -f "$1" ]; then echo present; else echo absent; fi' sh "${file}" 2>/dev/null || true)"
   fi
+  case "${answer}" in
+    present) unit_args+=("--property=LoadCredentialEncrypted=${name}:${file}") ;;
+    absent) ;;
+    *)
+      echo "ERROR: ${cred_dir} is not readable and sudo could not look inside it, so I cannot tell whether ${file} exists" >&2
+      exit 1
+      ;;
+  esac
 done
 exec sudo systemd-run "${unit_args[@]}" "${repo_dir}/.venv/bin/python" manage.py "$@"
