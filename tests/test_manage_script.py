@@ -100,3 +100,11 @@ def test_manage_keeps_a_literal_dollar_sign_from_systemd_expansion(tmp_path: Pat
     code, calls, err = _manage(tmp_path, "shell", "-c", 'print("${HOME}", "$x", 5)')
     assert code == 0, err
     assert calls[0].endswith('manage.py shell -c print("$${HOME}", "$$x", 5)')
+
+
+def test_manage_without_a_credential_directory_loads_none_and_does_not_ask_sudo(
+    tmp_path: Path,
+) -> None:
+    code, calls, err = _manage(tmp_path, "check")
+    assert code == 0, err
+    assert "LoadCredentialEncrypted" not in calls[0]

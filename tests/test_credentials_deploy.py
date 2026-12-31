@@ -197,3 +197,27 @@ def test_set_credential_strips_a_crlf_line_ending_and_nothing_else(tmp_path: Pat
     )
     assert result.returncode == 0, result.stderr
     assert piped.read_text() == " secret "
+
+
+def test_an_existing_credential_directory_keeps_its_mode(tmp_path: Path) -> None:
+    env, log, _ = env_with_fake_sudo(tmp_path)
+    result = subprocess.run(
+        [str(_SETUP), "--set-credential", "webhook-secret"],
+        env={**env, "FAKE_SUDO_TEST_RESULT": "0"},
+        input="value\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "install -d" not in log.read_text()
+
+
+def test_the_real_credentials_are_checked_before_the_running_service_is_touched(
+    tmp_path: Path,
+) -> None:
+    _with_credentials(tmp_path, "secret-key", "webhook-secret")
+    out = _dry_run(tmp_path).stdout
+    assert out.index("scripts/on-deploy") < out.index("scripts/manage check")
+    assert out.index("scripts/manage check") < out.index("would install this unit")
+    assert out.index("scripts/manage check") < out.index("systemctl restart")

@@ -111,3 +111,19 @@ def test_an_installed_unit_that_never_loaded_a_key_may_get_one(tmp_path: Path) -
     result, log = _first_run(tmp_path)
     assert result.returncode == 0, result.stderr
     assert "systemd-creds encrypt --with-key=host --name=secret-key" in log.read_text()
+
+
+def test_a_lost_webhook_credential_of_an_installed_unit_is_an_error_not_a_fallback(
+    tmp_path: Path,
+) -> None:
+    _install_unit(
+        tmp_path,
+        f"[Service]\nLoadCredentialEncrypted=webhook-secret:{tmp_path}/cred/webhook-secret.cred\n",
+    )
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text("CONVEYOR_WEBHOOK_SECRET=stale\n")
+    result, log = _first_run(tmp_path)
+    assert result.returncode == 1
+    assert "loads webhook-secret but" in result.stderr
+    assert not log.exists()

@@ -185,7 +185,10 @@ store_credential() {
     echo "DRY-RUN: would encrypt the ${name} credential into ${dest} (sudo systemd-creds encrypt --with-key=host --name=${name})"
     return 0
   fi
-  sudo install -d -m 755 "${cred_dir}"
+  # Created mode 755 only when absent: an administrator's private directory keeps its mode.
+  if ! sudo test -d "${cred_dir}"; then
+    sudo install -d -m 755 "${cred_dir}"
+  fi
   printf '%s' "${value}" | sudo systemd-creds encrypt --with-key=host "--name=${name}" - "${dest}.new"
   sudo chmod 600 "${dest}.new"
   sudo mv -f "${dest}.new" "${dest}"
@@ -260,6 +263,14 @@ else
     } >"${env_file}"
   )
   echo "created (mode 600)"
+fi
+
+# The same rule as for secret-key: an installed unit that loads webhook-secret must not silently fall back to a stale
+# env value, or be disabled, because the file is lost or CRED_DIR is wrong.
+if ! cred_exists webhook-secret && [[ -f "${unit_dest}" ]] \
+  && grep --quiet '^LoadCredentialEncrypted=webhook-secret:' "${unit_dest}"; then
+  echo "ERROR: ${unit_dest} loads webhook-secret but $(cred_file webhook-secret) is missing: restore it (or check CRED_DIR)" >&2
+  exit 1
 fi
 
 made_secret_key=0
@@ -338,6 +349,9 @@ fi
 # or not, exactly as it was, and never switches an enabled unit to an env file or database that is not migrated.
 # Migrations run while the old code still serves (see the README: keep them backward compatible).
 run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"
+# on-deploy checked with throwaway secrets. Check again with the real credentials, in a transient unit, BEFORE the
+# running service is stopped: an undecryptable or insecure credential then fails here and the old service keeps serving.
+run env "CONVEYOR_ENV_FILE=${env_file}" "CRED_DIR=${cred_dir}" "${repo_dir}/scripts/manage" check
 install_unit
 run sudo systemctl enable "${unit_name}"
 run sudo systemctl restart "${unit_name}"

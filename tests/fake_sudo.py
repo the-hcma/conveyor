@@ -16,6 +16,7 @@ def fake_sudo(tmp_path: Path) -> tuple[Path, Path, Path]:
     sudo.write_text(
         "#!/usr/bin/env bash\n"
         '[[ "${1:-}" == -n ]] && shift\n'
+        'if [[ "${1:-}" == test ]]; then exit "${FAKE_SUDO_TEST_RESULT:-1}"; fi\n'
         'if [[ "${1:-}" == sh ]]; then\n'
         '  [[ -n "${FAKE_SUDO_ANSWER:-}" ]] || exit 1\n'
         '  echo "${FAKE_SUDO_ANSWER}"\n'

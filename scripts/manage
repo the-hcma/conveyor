@@ -30,6 +30,8 @@ for name in secret-key webhook-secret; do
   file="${cred_dir}/${name}.cred"
   if [[ -x "${cred_dir}" ]]; then
     answer="$([[ -f "${file}" ]] && echo present || echo absent)"
+  elif [[ ! -e "${cred_dir}" && -x "$(dirname "${cred_dir}")" ]]; then
+    answer=absent
   else
     answer="$(sudo sh -c 'if [ -f "$1" ]; then echo present; else echo absent; fi' sh "${file}" 2>/dev/null || true)"
   fi
