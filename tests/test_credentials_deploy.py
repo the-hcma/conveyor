@@ -64,7 +64,11 @@ def _fake_sudo(tmp_path: Path) -> tuple[Path, Path, Path]:
     sudo.write_text(
         "#!/usr/bin/env bash\n"
         'echo "ARGS $*" >>"$FAKE_SUDO_LOG"\n'
-        'if [[ "$*" == *systemd-creds* ]]; then cat >>"$FAKE_SUDO_STDIN"; fi\n'
+        'if [[ "$*" == *systemd-creds* ]]; then\n'
+        '  cat >>"$FAKE_SUDO_STDIN"\n'
+        "elif [[ ! -t 0 ]]; then\n"
+        "  cat >/dev/null  # drain a pipe so that the writer never gets SIGPIPE\n"
+        "fi\n"
     )
     sudo.chmod(0o755)
     (bin_dir / "uv").write_text("#!/usr/bin/env bash\nexit 0\n")
