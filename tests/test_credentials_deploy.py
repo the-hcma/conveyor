@@ -50,6 +50,8 @@ def test_a_dry_run_says_it_would_make_the_secret_key_credential(tmp_path: Path) 
     out = _dry_run(tmp_path).stdout
     assert "would encrypt the secret-key credential" in out
     assert "systemd-creds encrypt --name=secret-key" in out
+    # The unit that a real run would install loads the credential it would have just made.
+    assert f"LoadCredentialEncrypted=secret-key:{tmp_path}/cred/secret-key.cred" in out
 
 
 def _fake_sudo(tmp_path: Path) -> tuple[Path, Path, Path]:

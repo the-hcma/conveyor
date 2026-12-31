@@ -229,14 +229,17 @@ else
   echo "created (mode 600)"
 fi
 
+made_secret_key=0
 # A secret key is generated once and kept as a credential; the webhook secret comes from GitHub, so it is asked for.
 if [[ ! -f "$(cred_file secret-key)" && -z "$(env_value CONVEYOR_SECRET_KEY "${env_file}" 2>/dev/null || true)" ]]; then
   store_credential secret-key "$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
+  made_secret_key=1
 fi
 
 load_secret_key=""
 load_webhook_secret=""
-if [[ -f "$(cred_file secret-key)" ]]; then
+# A dry run stores nothing, but a real run would have, so the unit it shows must name the new credential too.
+if [[ -f "$(cred_file secret-key)" || "${made_secret_key}" -eq 1 ]]; then
   load_secret_key="LoadCredentialEncrypted=secret-key:$(cred_file secret-key)"
 fi
 if [[ -f "$(cred_file webhook-secret)" ]]; then
