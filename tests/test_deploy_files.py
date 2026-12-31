@@ -19,6 +19,8 @@ def _dry_run(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
         "CONF_DIR": str(tmp_path / "conf"),
+        "CRED_DIR": str(tmp_path / "cred"),
+        "UNIT_DIR": str(tmp_path / "units"),
         "SCRATCH_DIR": str(tmp_path / "scratch"),
         # tmp_path is under /tmp on Linux, which the real default refuses as a state directory.
         "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
@@ -117,6 +119,12 @@ def test_a_bad_port_is_refused(tmp_path: Path) -> None:
     result = _dry_run(tmp_path, CONVEYOR_PORT="80;x")
     assert result.returncode == 1
     assert "is not a port number" in result.stderr
+
+
+def test_the_unit_runs_the_system_checks_with_its_credentials_before_gunicorn() -> None:
+    text = _UNIT.read_text()
+    assert "ExecStartPre=@@REPO_DIR@@/.venv/bin/python manage.py check" in text
+    assert text.index("ExecStartPre=") < text.index("ExecStart=@@REPO_DIR@@")
 
 
 def test_the_unit_binds_loopback_only() -> None:
@@ -260,7 +268,8 @@ def test_inherited_application_settings_do_not_reach_the_deploy_commands(tmp_pat
     )
     assert result.returncode == 0, result.stderr
     assert calls
-    assert all(c.endswith("db=unset k=unset") for c in calls)
+    # The inherited key is dropped; only the on-deploy throwaway stands in for it.
+    assert all(c.endswith("db=unset k=on-deploy-only-not-the-service-key") for c in calls)
 
 
 @pytest.mark.parametrize("name", ["CONF_DIR", "SCRATCH_DIR"])

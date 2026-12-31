@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# manage — run `manage.py ARGS...` with the service's own env file and systemd credentials (secret-key, webhook-secret),
+# for example `scripts/manage prune_webhooks`. Only systemd can decrypt the credentials, so this runs the command in a
+# transient unit (`sudo systemd-run`) as the user who runs it, in this checkout, and passes stdio through.
+#
+# Environment:
+#   CONVEYOR_ENV_FILE  the env file (default: ~/conf/conveyor/conveyor.env)
+#   CRED_DIR           directory of the encrypted credentials (default: /etc/conveyor)
+#   UNIT_DIR           where the unit is installed (default: /etc/systemd/system)
+set -euo pipefail
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly repo_dir
+env_file="${CONVEYOR_ENV_FILE:-${HOME}/conf/conveyor/conveyor.env}"
+cred_dir="${CRED_DIR:-/etc/conveyor}"
+unit_dest="${UNIT_DIR:-/etc/systemd/system}/conveyor.service"
+readonly env_file cred_dir unit_dest
+
+if [[ ! -f "${env_file}" ]]; then
+  echo "ERROR: env file ${env_file} not found; run scripts/setup-service first" >&2
+  exit 2
+fi
+
+unit_args=(
+  --quiet --pipe --wait --collect
+  --property="User=$(id -un)"
+  --property="WorkingDirectory=${repo_dir}"
+  --property="EnvironmentFile=${env_file}"
+  --setenv="HOME=${HOME}"
+)
+for name in secret-key webhook-secret; do
+  file="${cred_dir}/${name}.cred"
+  if [[ -x "${cred_dir}" ]]; then
+    answer="$([[ -f "${file}" ]] && echo present || echo absent)"
+  elif [[ ! -e "${cred_dir}" && -x "$(dirname "${cred_dir}")" ]]; then
+    answer=absent
+  else
+    answer="$(sudo sh -c 'if [ -f "$1" ]; then echo present; else echo absent; fi' sh "${file}" 2>/dev/null || true)"
+  fi
+  case "${answer}" in
+    present) unit_args+=("--property=LoadCredentialEncrypted=${name}:${file}") ;;
+    absent)
+      # The installed service loads this credential: running without it would pick a different (legacy) value.
+      if grep --quiet "^LoadCredentialEncrypted=${name}:" "${unit_dest}" 2>/dev/null; then
+        echo "ERROR: ${unit_dest} loads ${name} but ${file} is missing: restore it (or check CRED_DIR)" >&2
+        exit 1
+      fi
+      ;;
+    *)
+      echo "ERROR: ${cred_dir} is not readable and sudo could not look inside it, so I cannot tell whether ${file} exists" >&2
+      exit 1
+      ;;
+  esac
+done
+# systemd expands ${VAR} and $VAR in the arguments of a service command; "$$" is a literal dollar sign.
+manage_args=()
+for arg in "$@"; do
+  manage_args+=("$(printf '%s' "${arg}" | sed 's/[$]/$$/g')")
+done
+exec sudo systemd-run "${unit_args[@]}" "${repo_dir}/.venv/bin/python" manage.py "${manage_args[@]}"

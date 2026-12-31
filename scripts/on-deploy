@@ -48,6 +48,12 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
     export "${key}=${value}"
   fi
 done <"${env_file}"
+# The two secrets live in systemd credentials that only the unit can read, so the env file may not carry them. The
+# deploy commands never use them, but the system checks (conveyor.E001, conveyor.E002) refuse to run without a value:
+# a throwaway one satisfies the checks here. gunicorn gets the real ones from its credentials.
+: "${CONVEYOR_SECRET_KEY:=on-deploy-only-not-the-service-key}"
+: "${CONVEYOR_WEBHOOK_SECRET:=on-deploy-only-not-the-webhook-secret}"
+export CONVEYOR_SECRET_KEY CONVEYOR_WEBHOOK_SECRET
 cd "${repo_dir}"
 uv sync --frozen --no-dev
 uv run --no-sync python manage.py migrate --noinput

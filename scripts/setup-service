@@ -2,36 +2,51 @@
 # setup-service — install and enable conveyor.service for this checkout (needs sudo to write /etc/systemd/system).
 #
 # What it does, in order:
-#   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: a generated
-#      CONVEYOR_SECRET_KEY, the host name, the sqlite path, and an EMPTY CONVEYOR_WEBHOOK_SECRET for you to fill in;
-#   2. while CONVEYOR_WEBHOOK_SECRET is empty: installs the unit but does not enable it, and disables and stops any
-#      earlier enabled copy (migrate fails the conveyor.E002 check without the secret, and gunicorn, which runs no
-#      checks, would otherwise come up after a reboot on an unmigrated database answering every webhook with 503);
+#   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: the host name and
+#      the sqlite path. The two secrets are not in it: they are systemd credentials (see below);
+#   2. while there is no webhook secret: installs the unit but does not enable it, and disables and stops any
+#      earlier enabled copy (gunicorn, which runs no checks, would otherwise come up after a reboot on an unmigrated
+#      database answering every webhook with 503);
 #   3. once it is set: runs scripts/on-deploy FIRST, and only if that succeeds installs the unit, enables it and
 #      restarts it, so a failed deploy leaves the previous unit exactly as it was.
 #
 # The unit runs as the user who runs this script (so the venv, database and static files stay that user's).
 #
+# Secrets: CONVEYOR_SECRET_KEY and CONVEYOR_WEBHOOK_SECRET are systemd credentials, encrypted to the host key
+# (systemd-creds encrypt) in CRED_DIR/<name>.cred (secret-key, webhook-secret) and decrypted by systemd into
+# $CREDENTIALS_DIRECTORY for the service only, the way clu keeps its App key. A value that an older env file
+# still holds (CONVEYOR_SECRET_KEY=..., CONVEYOR_WEBHOOK_SECRET=...) keeps working, but a credential wins.
+#   --set-credential NAME   NAME is secret-key or webhook-secret: reads the value without echo from the terminal (or
+#                           one line of stdin), encrypts it with sudo, replaces any earlier credential of that name
+#                           and exits. The value is never in an argument or printed. Run this script again afterwards: it re-renders the
+#                           unit so that it loads the credential, deploys and restarts it.
+# A missing secret key is generated and stored as a credential on the first real run.
+#
 # Environment:
 #   CONVEYOR_FQDN     public host name (default: conveyor.hcma.info)
 #   CONVEYOR_PORT     loopback port gunicorn binds (default: 8010)
 #   CONF_DIR          directory of the env file (default: ~/conf/conveyor)
+#   CRED_DIR          directory of the encrypted credentials, root-owned (default: /etc/conveyor)
+#   UNIT_DIR          directory the unit is installed into (default: /etc/systemd/system; tests change it)
 #   SCRATCH_DIR       directory of the sqlite database, dedicated to conveyor and made mode 700; not under
 #                     /tmp or /var/tmp, which the unit's PrivateTmp hides (default: ~/scratch/conveyor)
 #   CONVEYOR_PRIVATE_TMP_DIRS  the directories PrivateTmp hides (default: "/tmp /var/tmp"; tests clear it)
 #
-# Usage: scripts/setup-service [--dry-run] [-h|--help]
+# Usage: scripts/setup-service [--dry-run] [--set-credential NAME] [-h|--help]
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repo_dir
 readonly unit_name="conveyor.service"
 readonly unit_template="${repo_dir}/etc/systemd/${unit_name}"
-readonly unit_dest="/etc/systemd/system/${unit_name}"
+readonly unit_dest="${UNIT_DIR:-/etc/systemd/system}/${unit_name}"
 # Paths are substituted into the unit, so only plain path characters are accepted.
 readonly safe_path_re='^[A-Za-z0-9_./-]+$'
 
 dry_run=0
+set_credential=""
+set_credential_given=0
+readonly credential_names=(secret-key webhook-secret)
 
 usage() {
   sed -n '2,/^set -euo/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'
@@ -75,6 +90,15 @@ env_value() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) dry_run=1 ;;
+    --set-credential)
+      if [[ $# -lt 2 ]]; then
+        echo "ERROR: --set-credential needs a name: secret-key or webhook-secret" >&2
+        exit 2
+      fi
+      set_credential="$2"
+      set_credential_given=1
+      shift
+      ;;
     -h | --help)
       usage
       exit 0
@@ -93,12 +117,13 @@ home_dir="${HOME}"
 fqdn="${CONVEYOR_FQDN:-conveyor.hcma.info}"
 port="${CONVEYOR_PORT:-8010}"
 conf_dir="${CONF_DIR:-${home_dir}/conf/conveyor}"
+cred_dir="${CRED_DIR:-/etc/conveyor}"
 scratch_dir="${SCRATCH_DIR:-${home_dir}/scratch/conveyor}"
 env_file="${conf_dir}/conveyor.env"
-readonly owner home_dir fqdn port conf_dir scratch_dir env_file
+readonly owner home_dir fqdn port conf_dir cred_dir scratch_dir env_file
 
 require_safe_path "user name" "/${owner}"
-for pair in "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" "SCRATCH_DIR:${scratch_dir}"; do
+for pair in "repository:${repo_dir}" "home:${home_dir}" "CONF_DIR:${conf_dir}" "CRED_DIR:${cred_dir}" "SCRATCH_DIR:${scratch_dir}"; do
   require_safe_path "${pair%%:*}" "${pair#*:}"
 done
 # The unit runs with PrivateTmp=true, so gunicorn sees its own /tmp and /var/tmp: a database migrated there by
@@ -119,6 +144,101 @@ if [[ ! "${port}" =~ ^[0-9]{4,5}$ ]] || ((10#${port} < 1024 || 10#${port} > 6553
   exit 1
 fi
 
+# cred_file NAME — where the encrypted credential NAME lives.
+cred_file() {
+  printf '%s/%s.cred' "${cred_dir}" "${1}"
+}
+
+# cred_exists NAME — whether the credential file NAME exists. The files are root-owned (mode 600) and CRED_DIR is
+# made mode 755, so a plain test works; a directory someone made private needs root to look inside, and "cannot look"
+# must never read as "missing" (setup would disable a working service or replace its key).
+cred_exists() {
+  local -r file="$(cred_file "${1}")"
+  local answer sudo_flags=()
+  if [[ -x "${cred_dir}" ]]; then
+    [[ -f "${file}" ]]
+    return
+  fi
+  # Absent for certain only when the parent can be entered and the directory is not there (a first run). A directory
+  # that exists but cannot be entered, or one below a parent that cannot be entered, is asked about with sudo.
+  if [[ ! -e "${cred_dir}" && -x "$(dirname "${cred_dir}")" ]]; then
+    return 1
+  fi
+  # `sudo test` alone exits 1 for a missing file and for a sudo that failed (wrong password, Ctrl-C), so ask for a word.
+  [[ "${dry_run}" -eq 1 ]] && sudo_flags=(-n)
+  answer="$(sudo "${sudo_flags[@]}" sh -c 'if [ -f "$1" ]; then echo present; else echo absent; fi' sh "${file}" 2>/dev/null || true)"
+  case "${answer}" in
+    present) return 0 ;;
+    absent) return 1 ;;
+    *)
+      echo "ERROR: ${cred_dir} is not readable and sudo could not look inside it, so I cannot tell whether ${file} exists" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# store_credential NAME VALUE — encrypt VALUE for the unit as the credential NAME (replacing an earlier one).
+# The value travels on a pipe, never in an argument, and the new file only replaces the old after systemd-creds succeeded.
+store_credential() {
+  local -r name="${1}" value="${2}" dest="$(cred_file "${1}")"
+  if [[ "${dry_run}" -eq 1 ]]; then
+    echo "DRY-RUN: would encrypt the ${name} credential into ${dest} (sudo systemd-creds encrypt --with-key=host --name=${name})"
+    return 0
+  fi
+  # Created mode 755 only when absent: an administrator's private directory keeps its mode.
+  if ! sudo test -d "${cred_dir}"; then
+    sudo install -d -m 755 "${cred_dir}"
+  fi
+  printf '%s' "${value}" | sudo systemd-creds encrypt --with-key=host "--name=${name}" - "${dest}.new"
+  sudo chmod 600 "${dest}.new"
+  # Keep the credential that is being replaced, under a name of its own so that a second bad replacement cannot
+  # overwrite the last good copy: a value that setup's later check refuses (or a typo) must not cost the only copy of
+  # the old one. cred_exists answers present or absent and stops on a sudo that failed. Root-only (mode 600).
+  if cred_exists "${name}"; then
+    sudo cp -p "${dest}" "${dest}.prev-$(date +%Y%m%d%H%M%S)"
+  fi
+  sudo mv -f "${dest}.new" "${dest}"
+  echo "stored the ${name} credential in ${dest}"
+}
+
+if [[ "${set_credential_given}" -eq 1 ]]; then
+  known=0
+  for name in "${credential_names[@]}"; do
+    [[ "${name}" == "${set_credential}" ]] && known=1
+  done
+  if [[ "${known}" -ne 1 ]]; then
+    echo "ERROR: unknown credential '${set_credential}': use secret-key or webhook-secret" >&2
+    exit 2
+  fi
+  if [[ "${dry_run}" -eq 1 ]]; then
+    store_credential "${set_credential}" ""
+    exit 0
+  fi
+  if [[ -t 0 ]]; then
+    IFS= read -rsp "Value for ${set_credential} (not shown): " secret_value
+    echo
+  else
+    IFS= read -r secret_value || true
+  fi
+  # Only the line ending goes (all of it, CRLF included), the way settings.py reads the credential back.
+  while [[ "${secret_value}" == *[$'\r\n'] ]]; do
+    secret_value="${secret_value%[$'\r\n']}"
+  done
+  if [[ -z "${secret_value}" ]]; then
+    echo "ERROR: the value is empty" >&2
+    exit 1
+  fi
+  if [[ "${set_credential}" == secret-key && "${secret_value}" == django-insecure-* ]]; then
+    echo "ERROR: that is Django's insecure development key (conveyor.E001 would refuse it); nothing was stored" >&2
+    exit 1
+  fi
+  store_credential "${set_credential}" "${secret_value}"
+  unset secret_value
+  echo "NOTE: run scripts/setup-service again: it re-renders the unit so that it loads the credential, deploys and restarts it"
+  echo "NOTE: a credential that this replaced is kept as $(cred_file "${set_credential}").prev-<time>; put it back with sudo mv if the check refuses the new one"
+  exit 0
+fi
+
 if [[ ! -x "${repo_dir}/.venv/bin/gunicorn" ]]; then
   echo "NOTE: ${repo_dir}/.venv/bin/gunicorn is missing; running uv sync first"
   run bash -c "cd '${repo_dir}' && uv sync --frozen --no-dev"
@@ -131,35 +251,79 @@ run mkdir -p "${scratch_dir}"
 run chmod 700 "${scratch_dir}"
 if [[ -f "${env_file}" ]]; then
   echo "kept the existing file"
+  for key in CONVEYOR_SECRET_KEY CONVEYOR_WEBHOOK_SECRET; do
+    if [[ -n "$(env_value "${key}" "${env_file}")" ]]; then
+      echo "NOTE: ${env_file} still holds ${key}; move it into a credential (--set-credential) and delete the line"
+    fi
+  done
   if [[ ",$(env_value CONVEYOR_ALLOWED_HOSTS "${env_file}")," != *",${fqdn},"* ]]; then
     echo "NOTE: CONVEYOR_ALLOWED_HOSTS in ${env_file} does not list ${fqdn}; an existing file is never rewritten, edit it by hand"
   fi
 elif [[ "${dry_run}" -eq 1 ]]; then
-  echo "DRY-RUN: would create ${env_file} (mode 600) with a generated CONVEYOR_SECRET_KEY"
+  echo "DRY-RUN: would create ${env_file} (mode 600)"
 else
   (
     umask 077
     mkdir -p "${conf_dir}"
-    secret_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
     {
       echo "CONVEYOR_DEBUG=0"
-      echo "CONVEYOR_SECRET_KEY=${secret_key}"
       echo "CONVEYOR_ALLOWED_HOSTS=${fqdn}"
       echo "CONVEYOR_CSRF_TRUSTED_ORIGINS=https://${fqdn}"
       echo "DATABASE_URL=sqlite:///${scratch_dir}/db.sqlite3"
-      echo "# Fill in with the GitHub App webhook secret; the service is not started while this is empty."
-      echo "CONVEYOR_WEBHOOK_SECRET="
+      echo "# CONVEYOR_SECRET_KEY and CONVEYOR_WEBHOOK_SECRET are systemd credentials: scripts/setup-service --set-credential."
     } >"${env_file}"
   )
-  echo "created (mode 600); secret values are not printed"
+  echo "created (mode 600)"
 fi
 
+# The same rule as for secret-key: an installed unit that loads webhook-secret must not silently fall back to a stale
+# env value, or be disabled, because the file is lost or CRED_DIR is wrong.
+if ! cred_exists webhook-secret && [[ -f "${unit_dest}" ]] \
+  && grep --quiet '^LoadCredentialEncrypted=webhook-secret:' "${unit_dest}"; then
+  echo "ERROR: ${unit_dest} loads webhook-secret but $(cred_file webhook-secret) is missing: restore it (or check CRED_DIR)" >&2
+  exit 1
+fi
+
+made_secret_key=0
+# A secret key is generated once and kept as a credential; the webhook secret comes from GitHub, so it is asked for.
+if ! cred_exists secret-key; then
+  # A key is made only for a first provisioning. An installed unit that already loads secret-key lost its file (or
+  # runs with the wrong CRED_DIR): a new key would silently sign out every session, so stop and say so, even when an
+  # older env file still holds a key (the unit would drop the directive and run on that one, which may differ).
+  if [[ -f "${unit_dest}" ]] && grep --quiet '^LoadCredentialEncrypted=secret-key:' "${unit_dest}"; then
+    echo "ERROR: ${unit_dest} loads secret-key but $(cred_file secret-key) is missing: restore it (or check CRED_DIR);" \
+      "--set-credential secret-key makes a new key and invalidates the sessions and signed data of the old one" >&2
+    exit 1
+  fi
+fi
+if ! cred_exists secret-key && [[ -z "$(env_value CONVEYOR_SECRET_KEY "${env_file}" 2>/dev/null || true)" ]]; then
+  generated_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" || generated_key=""
+  if [[ -z "${generated_key}" ]]; then
+    echo "ERROR: could not generate a secret key (python3 failed); nothing was stored" >&2
+    exit 1
+  fi
+  store_credential secret-key "${generated_key}"
+  unset generated_key
+  made_secret_key=1
+fi
+
+load_secret_key=""
+load_webhook_secret=""
+# A dry run stores nothing, but a real run would have, so the unit it shows must name the new credential too.
+if cred_exists secret-key || [[ "${made_secret_key}" -eq 1 ]]; then
+  load_secret_key="LoadCredentialEncrypted=secret-key:$(cred_file secret-key)"
+fi
+if cred_exists webhook-secret; then
+  load_webhook_secret="LoadCredentialEncrypted=webhook-secret:$(cred_file webhook-secret)"
+fi
 rendered="$(sed \
   -e "s|@@OWNER@@|${owner}|g" \
   -e "s|@@REPO_DIR@@|${repo_dir}|g" \
   -e "s|@@HOME_DIR@@|${home_dir}|g" \
   -e "s|@@ENV_FILE@@|${env_file}|g" \
   -e "s|@@PORT@@|${port}|g" \
+  -e "s|@@LOAD_SECRET_KEY@@|${load_secret_key}|g" \
+  -e "s|@@LOAD_WEBHOOK_SECRET@@|${load_webhook_secret}|g" \
   "${unit_template}")"
 readonly rendered
 if [[ "${rendered}" == *"@@"* ]]; then
@@ -179,21 +343,26 @@ install_unit() {
 }
 
 webhook_secret=""
-if [[ -f "${env_file}" ]]; then
+if cred_exists webhook-secret; then
+  webhook_secret="credential"
+elif [[ -f "${env_file}" ]]; then
   webhook_secret="$(env_value CONVEYOR_WEBHOOK_SECRET "${env_file}")"
 fi
 if [[ -z "${webhook_secret}" ]]; then
   install_unit
-  echo "NOTE: CONVEYOR_WEBHOOK_SECRET is empty in ${env_file}: the unit is installed, NOT enabled and NOT started."
+  echo "NOTE: there is no webhook secret (no $(cred_file webhook-secret), no CONVEYOR_WEBHOOK_SECRET in ${env_file}): the unit is installed, NOT enabled and NOT started."
   # A unit enabled by an earlier run would otherwise come up on this empty-secret file (503 on every webhook).
   run sudo systemctl disable --now "${unit_name}"
-  echo "      Set it, then run scripts/setup-service again."
+  echo "      Run scripts/setup-service --set-credential webhook-secret, then scripts/setup-service again."
   exit 0
 fi
 # Deploy BEFORE the installed unit is touched: a failing on-deploy (set -e) then leaves the previous unit, enabled
 # or not, exactly as it was, and never switches an enabled unit to an env file or database that is not migrated.
 # Migrations run while the old code still serves (see the README: keep them backward compatible).
 run env "CONVEYOR_ENV_FILE=${env_file}" "${repo_dir}/scripts/on-deploy"
+# on-deploy checked with throwaway secrets. Check again with the real credentials, in a transient unit, BEFORE the
+# running service is stopped: an undecryptable or insecure credential then fails here and the old service keeps serving.
+run env "CONVEYOR_ENV_FILE=${env_file}" "CRED_DIR=${cred_dir}" "${repo_dir}/scripts/manage" check
 install_unit
 run sudo systemctl enable "${unit_name}"
 run sudo systemctl restart "${unit_name}"

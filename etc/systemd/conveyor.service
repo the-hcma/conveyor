@@ -12,6 +12,13 @@ WorkingDirectory=@@REPO_DIR@@
 Environment="HOME=@@HOME_DIR@@"
 # KEY=VALUE lines written by scripts/setup-service (mode 600, never committed).
 EnvironmentFile=@@ENV_FILE@@
+# The two secrets are systemd credentials (systemd-creds encrypt, scripts/setup-service --set-credential), decrypted
+# by systemd into $CREDENTIALS_DIRECTORY for this service only. A line is empty when its credential does not exist.
+@@LOAD_SECRET_KEY@@
+@@LOAD_WEBHOOK_SECRET@@
+# The system checks (conveyor.E001, conveyor.E002) run here, with the real credentials, and refuse to start a unit with
+# no webhook secret or on the insecure development key: gunicorn itself runs no checks.
+ExecStartPre=@@REPO_DIR@@/.venv/bin/python manage.py check
 ExecStart=@@REPO_DIR@@/.venv/bin/gunicorn --bind 127.0.0.1:@@PORT@@ --workers 2 --access-logfile - conveyor.wsgi:application
 Restart=on-failure
 RestartSec=5
