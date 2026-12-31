@@ -155,10 +155,14 @@ cred_file() {
 cred_exists() {
   local -r file="$(cred_file "${1}")"
   local answer sudo_flags=()
-  [[ -e "${cred_dir}" ]] || return 1
   if [[ -x "${cred_dir}" ]]; then
     [[ -f "${file}" ]]
     return
+  fi
+  # Absent for certain only when the parent can be entered and the directory is not there (a first run). A directory
+  # that exists but cannot be entered, or one below a parent that cannot be entered, is asked about with sudo.
+  if [[ ! -e "${cred_dir}" && -x "$(dirname "${cred_dir}")" ]]; then
+    return 1
   fi
   # `sudo test` alone exits 1 for a missing file and for a sudo that failed (wrong password, Ctrl-C), so ask for a word.
   [[ "${dry_run}" -eq 1 ]] && sudo_flags=(-n)

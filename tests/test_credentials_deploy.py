@@ -335,11 +335,8 @@ def test_a_failing_key_generator_stops_setup_and_stores_nothing(tmp_path: Path) 
     )
     assert result.returncode == 1
     assert "could not generate a secret key" in result.stderr
-    assert (
-        "systemd-creds" not in Path(env["FAKE_SUDO_LOG"]).read_text()
-        if Path(env["FAKE_SUDO_LOG"]).exists()
-        else True
-    )
+    sudo_log = Path(env["FAKE_SUDO_LOG"])
+    assert not sudo_log.exists() or "systemd-creds" not in sudo_log.read_text()
 
 
 def test_a_generator_printing_nothing_is_not_stored_either(tmp_path: Path) -> None:
@@ -412,11 +409,8 @@ def test_a_private_credential_directory_is_asked_with_sudo_not_assumed_empty(
     result = _private_dir_run(tmp_path, *flags, answer="present")
     assert result.returncode == 0, result.stderr
     assert "would encrypt the secret-key" not in result.stdout
-    assert (
-        "systemd-creds" not in (tmp_path / "sudo.log").read_text()
-        if (tmp_path / "sudo.log").exists()
-        else True
-    )
+    sudo_log = tmp_path / "sudo.log"
+    assert not sudo_log.exists() or "systemd-creds" not in sudo_log.read_text()
     if flags:
         assert "LoadCredentialEncrypted=webhook-secret" in result.stdout
         assert "systemctl enable conveyor.service" in result.stdout
@@ -433,6 +427,43 @@ def test_a_sudo_that_fails_on_a_private_directory_is_an_error_not_a_missing_file
     assert result.returncode == 1
     assert "cannot tell whether" in result.stderr
     assert "would encrypt" not in result.stdout
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can enter any directory")
+def test_a_credential_directory_under_a_parent_that_cannot_be_entered_is_asked_with_sudo(
+    tmp_path: Path,
+) -> None:
+    parent = tmp_path / "locked"
+    parent.mkdir()
+    cred = parent / "cred"
+    cred.mkdir()
+    (cred / "webhook-secret.cred").write_text("blob")
+    parent.chmod(0o000)
+    try:
+        env, _, _ = _env_with_fake_sudo(tmp_path)
+        absent = subprocess.run(
+            [str(_SETUP), "--dry-run"],
+            env={**env, "CRED_DIR": str(cred), "FAKE_SUDO_ANSWER": ""},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        present = subprocess.run(
+            [str(_SETUP), "--dry-run"],
+            env={**env, "CRED_DIR": str(cred), "FAKE_SUDO_ANSWER": "present"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        parent.chmod(0o755)
+    # An unenterable parent must not read as "no credentials": sudo is asked; its failure is an error.
+    assert absent.returncode == 1
+    assert "cannot tell whether" in absent.stderr
+    assert present.returncode == 0, present.stderr
+    assert "would encrypt the secret-key" not in present.stdout
 
 
 @pytest.mark.skipif(os.geteuid() == 0, reason="root can look inside a mode 000 directory")
