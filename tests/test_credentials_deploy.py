@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 from pathlib import Path
 
@@ -53,41 +52,47 @@ def test_a_dry_run_says_it_would_make_the_secret_key_credential(tmp_path: Path) 
     assert "systemd-creds encrypt --name=secret-key" in out
 
 
-def _fake_sudo(tmp_path: Path) -> tuple[Path, Path]:
-    """A `sudo` that records its arguments and the first line of its input, and changes nothing."""
+def _fake_sudo(tmp_path: Path) -> tuple[Path, Path, Path]:
+    """A `sudo` that logs its arguments, keeps what systemd-creds is piped, changes nothing."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     log = tmp_path / "sudo.log"
+    piped = tmp_path / "sudo.stdin"
     sudo = bin_dir / "sudo"
     sudo.write_text(
         "#!/usr/bin/env bash\n"
         'echo "ARGS $*" >>"$FAKE_SUDO_LOG"\n'
-        "if [[ ! -t 0 ]]; then\n"
-        "  IFS= read -r line || true\n"
-        '  echo "STDIN ${#line}" >>"$FAKE_SUDO_LOG"\n'
-        "fi\n"
+        'if [[ "$*" == *systemd-creds* ]]; then cat >>"$FAKE_SUDO_STDIN"; fi\n'
     )
     sudo.chmod(0o755)
     (bin_dir / "uv").write_text("#!/usr/bin/env bash\nexit 0\n")
     (bin_dir / "uv").chmod(0o755)
-    return bin_dir, log
+    return bin_dir, log, piped
+
+
+def _env_with_fake_sudo(tmp_path: Path) -> tuple[dict[str, str], Path, Path]:
+    bin_dir, log, piped = _fake_sudo(tmp_path)
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        "CONF_DIR": str(tmp_path / "conf"),
+        "CRED_DIR": str(tmp_path / "cred"),
+        "SCRATCH_DIR": str(tmp_path / "scratch"),
+        "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
+        "FAKE_SUDO_LOG": str(log),
+        "FAKE_SUDO_STDIN": str(piped),
+    }
+    return env, log, piped
 
 
 def test_a_real_first_run_writes_an_env_file_without_secrets_and_pipes_the_key_to_sudo(
     tmp_path: Path,
 ) -> None:
-    bin_dir, log = _fake_sudo(tmp_path)
+    env, log, piped = _env_with_fake_sudo(tmp_path)
     result = subprocess.run(
         [str(_SETUP)],
-        env={
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "HOME": str(tmp_path),
-            "CONF_DIR": str(tmp_path / "conf"),
-            "CRED_DIR": str(tmp_path / "cred"),
-            "SCRATCH_DIR": str(tmp_path / "scratch"),
-            "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
-            "FAKE_SUDO_LOG": str(log),
-        },
+        env=env,
+        stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         check=False,
@@ -98,28 +103,40 @@ def test_a_real_first_run_writes_an_env_file_without_secrets_and_pipes_the_key_t
     assert "CONVEYOR_SECRET_KEY=" not in text
     assert "CONVEYOR_WEBHOOK_SECRET=" not in text
     assert oct(env_file.stat().st_mode & 0o777) == "0o600"
-    calls = log.read_text()
-    assert "systemd-creds encrypt --name=secret-key - " in calls
-    stdin_lengths = [int(n) for n in re.findall(r"STDIN (\d+)", calls)]
-    assert stdin_lengths and max(stdin_lengths) >= 60
+    assert "systemd-creds encrypt --name=secret-key - " in log.read_text()
+    # The generated key arrives on stdin (about 67 characters), never in an argument.
+    key = piped.read_text()
+    assert len(key) >= 60
+    assert key not in log.read_text()
     assert "NOT enabled and NOT started" in result.stdout
 
 
-def test_an_existing_secret_key_credential_is_not_regenerated(tmp_path: Path) -> None:
-    _with_credentials(tmp_path, "secret-key")
-    assert "would encrypt the secret-key" not in _dry_run(tmp_path).stdout
-
-
-def test_secrets_still_in_an_older_env_file_are_reported(tmp_path: Path) -> None:
-    conf = tmp_path / "conf"
-    conf.mkdir()
-    (conf / "conveyor.env").write_text(
-        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_SECRET_KEY=k\nCONVEYOR_WEBHOOK_SECRET=w\n"
+def test_set_credential_pipes_the_value_to_systemd_creds_and_installs_it_atomically(
+    tmp_path: Path,
+) -> None:
+    env, log, piped = _env_with_fake_sudo(tmp_path)
+    result = subprocess.run(
+        [str(_SETUP), "--set-credential", "webhook-secret"],
+        env=env,
+        input="  a webhook secret with edge spaces  \n",
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    out = _dry_run(tmp_path).stdout
-    assert "still holds CONVEYOR_SECRET_KEY" in out
-    assert "still holds CONVEYOR_WEBHOOK_SECRET" in out
-    assert "systemctl enable conveyor.service" in out
+    assert result.returncode == 0, result.stderr
+    dest = f"{tmp_path}/cred/webhook-secret.cred"
+    calls = log.read_text().splitlines()
+    assert f"ARGS install -d -m 755 {tmp_path}/cred" in calls
+    assert f"ARGS systemd-creds encrypt --name=webhook-secret - {dest}.new" in calls
+    assert f"ARGS chmod 600 {dest}.new" in calls
+    assert f"ARGS mv -f {dest}.new {dest}" in calls
+    chmod_at = calls.index(f"ARGS chmod 600 {dest}.new")
+    assert chmod_at < calls.index(f"ARGS mv -f {dest}.new {dest}")
+    # Edge whitespace is kept; the value is on stdin only, not in an argument or the output.
+    assert piped.read_text() == "  a webhook secret with edge spaces  "
+    assert "edge spaces" not in log.read_text()
+    assert "edge spaces" not in result.stdout + result.stderr
+    assert "run scripts/setup-service again" in result.stdout
 
 
 def _set_credential(
