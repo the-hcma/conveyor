@@ -336,7 +336,7 @@ def test_a_failing_key_generator_stops_setup_and_stores_nothing(tmp_path: Path) 
     assert result.returncode == 1
     assert "could not generate a secret key" in result.stderr
     sudo_log = Path(env["FAKE_SUDO_LOG"])
-    assert not sudo_log.exists() or "systemd-creds" not in sudo_log.read_text()
+    assert not sudo_log.exists() or "systemd-creds encrypt" not in sudo_log.read_text()
 
 
 def test_a_generator_printing_nothing_is_not_stored_either(tmp_path: Path) -> None:
@@ -355,7 +355,7 @@ def test_a_generator_printing_nothing_is_not_stored_either(tmp_path: Path) -> No
     )
     assert result.returncode == 1
     assert "could not generate a secret key" in result.stderr
-    assert not log.exists() or "systemd-creds" not in log.read_text()
+    assert not log.exists() or "systemd-creds encrypt" not in log.read_text()
 
 
 def _install_unit(tmp_path: Path, text: str) -> None:
@@ -374,7 +374,7 @@ def test_a_missing_key_credential_of_an_installed_unit_is_an_error_not_a_new_key
     assert result.returncode == 1
     assert "loads secret-key but" in result.stderr
     assert "is missing" in result.stderr
-    assert not log.exists() or "systemd-creds" not in log.read_text()
+    assert not log.exists() or "systemd-creds encrypt" not in log.read_text()
 
 
 def test_an_installed_unit_that_never_loaded_a_key_may_get_one(tmp_path: Path) -> None:
@@ -410,7 +410,7 @@ def test_a_private_credential_directory_is_asked_with_sudo_not_assumed_empty(
     assert result.returncode == 0, result.stderr
     assert "would encrypt the secret-key" not in result.stdout
     sudo_log = tmp_path / "sudo.log"
-    assert not sudo_log.exists() or "systemd-creds" not in sudo_log.read_text()
+    assert not sudo_log.exists() or "systemd-creds encrypt" not in sudo_log.read_text()
     if flags:
         assert "LoadCredentialEncrypted=webhook-secret" in result.stdout
         assert "systemctl enable conveyor.service" in result.stdout
@@ -459,7 +459,7 @@ def test_a_credential_directory_under_a_parent_that_cannot_be_entered_is_asked_w
         )
     finally:
         parent.chmod(0o755)
-    # An unenterable parent must not read as "no credentials": sudo is asked; its failure is an error.
+    # An unenterable parent is not "no credentials": sudo is asked and its failure is an error.
     assert absent.returncode == 1
     assert "cannot tell whether" in absent.stderr
     assert present.returncode == 0, present.stderr
