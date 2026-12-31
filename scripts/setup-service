@@ -27,6 +27,7 @@
 #   CONVEYOR_PORT     loopback port gunicorn binds (default: 8010)
 #   CONF_DIR          directory of the env file (default: ~/conf/conveyor)
 #   CRED_DIR          directory of the encrypted credentials, root-owned (default: /etc/conveyor)
+#   UNIT_DIR          directory the unit is installed into (default: /etc/systemd/system; tests change it)
 #   SCRATCH_DIR       directory of the sqlite database, dedicated to conveyor and made mode 700; not under
 #                     /tmp or /var/tmp, which the unit's PrivateTmp hides (default: ~/scratch/conveyor)
 #   CONVEYOR_PRIVATE_TMP_DIRS  the directories PrivateTmp hides (default: "/tmp /var/tmp"; tests clear it)
@@ -38,7 +39,7 @@ repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repo_dir
 readonly unit_name="conveyor.service"
 readonly unit_template="${repo_dir}/etc/systemd/${unit_name}"
-readonly unit_dest="/etc/systemd/system/${unit_name}"
+readonly unit_dest="${UNIT_DIR:-/etc/systemd/system}/${unit_name}"
 # Paths are substituted into the unit, so only plain path characters are accepted.
 readonly safe_path_re='^[A-Za-z0-9_./-]+$'
 
@@ -148,6 +149,21 @@ cred_file() {
   printf '%s/%s.cred' "${cred_dir}" "${1}"
 }
 
+# cred_exists NAME — whether the credential file NAME exists. The files are root-owned (mode 600) and CRED_DIR is
+# made mode 755, so a plain test works; a directory someone made private needs root to look inside, and "cannot look"
+# must never read as "missing" (setup would disable a working service or replace its key).
+cred_exists() {
+  local -r file="$(cred_file "${1}")"
+  [[ -e "${cred_dir}" ]] || return 1
+  if [[ -x "${cred_dir}" ]]; then
+    [[ -f "${file}" ]]
+  elif [[ "${dry_run}" -eq 1 ]]; then
+    sudo -n test -f "${file}" 2>/dev/null
+  else
+    sudo test -f "${file}"
+  fi
+}
+
 # store_credential NAME VALUE — encrypt VALUE for the unit as the credential NAME (replacing an earlier one).
 # The value travels on a pipe, never in an argument, and the new file only replaces the old after systemd-creds succeeded.
 store_credential() {
@@ -182,6 +198,10 @@ if [[ "${set_credential_given}" -eq 1 ]]; then
   else
     IFS= read -r secret_value || true
   fi
+  # Only the line ending goes (all of it, CRLF included), the way settings.py reads the credential back.
+  while [[ "${secret_value}" == *[$'\r\n'] ]]; do
+    secret_value="${secret_value%[$'\r\n']}"
+  done
   if [[ -z "${secret_value}" ]]; then
     echo "ERROR: the value is empty" >&2
     exit 1
@@ -231,18 +251,31 @@ fi
 
 made_secret_key=0
 # A secret key is generated once and kept as a credential; the webhook secret comes from GitHub, so it is asked for.
-if [[ ! -f "$(cred_file secret-key)" && -z "$(env_value CONVEYOR_SECRET_KEY "${env_file}" 2>/dev/null || true)" ]]; then
-  store_credential secret-key "$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')"
+if ! cred_exists secret-key && [[ -z "$(env_value CONVEYOR_SECRET_KEY "${env_file}" 2>/dev/null || true)" ]]; then
+  # A key is made only for a first provisioning. An installed unit that already loads secret-key lost its file (or
+  # runs with the wrong CRED_DIR): a new key would silently sign out every session, so stop and say so.
+  if [[ -f "${unit_dest}" ]] && grep --quiet '^LoadCredentialEncrypted=secret-key:' "${unit_dest}"; then
+    echo "ERROR: ${unit_dest} loads secret-key but $(cred_file secret-key) is missing: restore it (or check CRED_DIR);" \
+      "--set-credential secret-key makes a new key and invalidates the sessions and signed data of the old one" >&2
+    exit 1
+  fi
+  generated_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" || generated_key=""
+  if [[ -z "${generated_key}" ]]; then
+    echo "ERROR: could not generate a secret key (python3 failed); nothing was stored" >&2
+    exit 1
+  fi
+  store_credential secret-key "${generated_key}"
+  unset generated_key
   made_secret_key=1
 fi
 
 load_secret_key=""
 load_webhook_secret=""
 # A dry run stores nothing, but a real run would have, so the unit it shows must name the new credential too.
-if [[ -f "$(cred_file secret-key)" || "${made_secret_key}" -eq 1 ]]; then
+if cred_exists secret-key || [[ "${made_secret_key}" -eq 1 ]]; then
   load_secret_key="LoadCredentialEncrypted=secret-key:$(cred_file secret-key)"
 fi
-if [[ -f "$(cred_file webhook-secret)" ]]; then
+if cred_exists webhook-secret; then
   load_webhook_secret="LoadCredentialEncrypted=webhook-secret:$(cred_file webhook-secret)"
 fi
 rendered="$(sed \
@@ -272,7 +305,7 @@ install_unit() {
 }
 
 webhook_secret=""
-if [[ -f "$(cred_file webhook-secret)" ]]; then
+if cred_exists webhook-secret; then
   webhook_secret="credential"
 elif [[ -f "${env_file}" ]]; then
   webhook_secret="$(env_value CONVEYOR_WEBHOOK_SECRET "${env_file}")"

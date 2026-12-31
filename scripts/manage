@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# manage — run `manage.py ARGS...` with the service's own env file and systemd credentials (secret-key, webhook-secret),
+# for example `scripts/manage prune_webhooks`. Only systemd can decrypt the credentials, so this runs the command in a
+# transient unit (`sudo systemd-run`) as the user who runs it, in this checkout, and passes stdio through.
+#
+# Environment:
+#   CONVEYOR_ENV_FILE  the env file (default: ~/conf/conveyor/conveyor.env)
+#   CRED_DIR           directory of the encrypted credentials (default: /etc/conveyor)
+set -euo pipefail
+
+repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+readonly repo_dir
+env_file="${CONVEYOR_ENV_FILE:-${HOME}/conf/conveyor/conveyor.env}"
+cred_dir="${CRED_DIR:-/etc/conveyor}"
+readonly env_file cred_dir
+
+if [[ ! -f "${env_file}" ]]; then
+  echo "ERROR: env file ${env_file} not found; run scripts/setup-service first" >&2
+  exit 2
+fi
+
+unit_args=(
+  --quiet --pipe --wait --collect
+  --property="User=$(id -un)"
+  --property="WorkingDirectory=${repo_dir}"
+  --property="EnvironmentFile=${env_file}"
+  --setenv="HOME=${HOME}"
+)
+for name in secret-key webhook-secret; do
+  file="${cred_dir}/${name}.cred"
+  if [[ -f "${file}" ]] || sudo test -f "${file}"; then
+    unit_args+=("--property=LoadCredentialEncrypted=${name}:${file}")
+  fi
+done
+exec sudo systemd-run "${unit_args[@]}" "${repo_dir}/.venv/bin/python" manage.py "$@"
