@@ -221,3 +221,52 @@ def test_the_real_credentials_are_checked_before_the_running_service_is_touched(
     assert out.index("scripts/on-deploy") < out.index("scripts/manage check")
     assert out.index("scripts/manage check") < out.index("would install this unit")
     assert out.index("scripts/manage check") < out.index("systemctl restart")
+
+
+def test_replacing_a_credential_keeps_the_previous_one_next_to_it(tmp_path: Path) -> None:
+    env, log, _ = env_with_fake_sudo(tmp_path)
+    result = subprocess.run(
+        [str(_SETUP), "--set-credential", "webhook-secret"],
+        env={**env, "FAKE_SUDO_TEST_RESULT": "0"},
+        input="value\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    dest = f"{tmp_path}/cred/webhook-secret.cred"
+    calls = log.read_text().splitlines()
+    assert f"ARGS cp -p {dest} {dest}.prev" in calls
+    assert calls.index(f"ARGS cp -p {dest} {dest}.prev") < calls.index(
+        f"ARGS mv -f {dest}.new {dest}"
+    )
+    assert f"kept as {dest}.prev" in result.stdout
+
+
+def test_a_first_credential_has_nothing_to_keep(tmp_path: Path) -> None:
+    env, log, _ = env_with_fake_sudo(tmp_path)
+    result = subprocess.run(
+        [str(_SETUP), "--set-credential", "webhook-secret"],
+        env=env,
+        input="value\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert ".prev" not in log.read_text()
+
+
+def test_the_insecure_development_key_is_refused_before_sudo(tmp_path: Path) -> None:
+    env, log, _ = env_with_fake_sudo(tmp_path)
+    result = subprocess.run(
+        [str(_SETUP), "--set-credential", "secret-key"],
+        env=env,
+        input="django-insecure-local-dev-only\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "insecure development key" in result.stderr
+    assert not log.exists()
