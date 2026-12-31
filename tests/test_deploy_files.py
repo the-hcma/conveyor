@@ -19,6 +19,7 @@ def _dry_run(tmp_path: Path, **env: str) -> subprocess.CompletedProcess[str]:
         "PATH": os.environ["PATH"],
         "HOME": str(tmp_path),
         "CONF_DIR": str(tmp_path / "conf"),
+        "CRED_DIR": str(tmp_path / "cred"),
         "SCRATCH_DIR": str(tmp_path / "scratch"),
         # tmp_path is under /tmp on Linux, which the real default refuses as a state directory.
         "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
@@ -260,7 +261,8 @@ def test_inherited_application_settings_do_not_reach_the_deploy_commands(tmp_pat
     )
     assert result.returncode == 0, result.stderr
     assert calls
-    assert all(c.endswith("db=unset k=unset") for c in calls)
+    # The inherited key is dropped; only the on-deploy throwaway stands in for it.
+    assert all(c.endswith("db=unset k=on-deploy-only-not-the-service-key") for c in calls)
 
 
 @pytest.mark.parametrize("name", ["CONF_DIR", "SCRATCH_DIR"])
@@ -367,3 +369,137 @@ def test_a_commented_line_may_contain_a_backslash(tmp_path: Path) -> None:
     result, calls = _on_deploy(tmp_path, "# a note with a \\ in it\n")
     assert result.returncode == 0, result.stderr
     assert len(calls) == 3
+
+
+def _with_credentials(tmp_path: Path, *names: str) -> Path:
+    cred = tmp_path / "cred"
+    cred.mkdir()
+    for name in names:
+        (cred / f"{name}.cred").write_text("encrypted-blob")
+    return cred
+
+
+def test_the_unit_loads_the_secrets_as_encrypted_credentials_that_exist(tmp_path: Path) -> None:
+    cred = _with_credentials(tmp_path, "secret-key", "webhook-secret")
+    out = _dry_run(tmp_path).stdout
+    assert f"LoadCredentialEncrypted=secret-key:{cred}/secret-key.cred" in out
+    assert f"LoadCredentialEncrypted=webhook-secret:{cred}/webhook-secret.cred" in out
+    assert "@@" not in out
+
+
+def test_a_missing_credential_is_not_loaded_because_systemd_would_refuse_to_start(
+    tmp_path: Path,
+) -> None:
+    _with_credentials(tmp_path, "secret-key")
+    out = _dry_run(tmp_path).stdout
+    assert "LoadCredentialEncrypted=secret-key:" in out
+    assert "LoadCredentialEncrypted=webhook-secret:" not in out
+
+
+def test_a_webhook_credential_counts_as_the_secret_without_any_env_value(tmp_path: Path) -> None:
+    _with_credentials(tmp_path, "secret-key", "webhook-secret")
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text("CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n")
+    out = _dry_run(tmp_path).stdout
+    assert "systemctl enable conveyor.service" in out
+    assert "NOT enabled" not in out
+
+
+def test_a_fresh_install_keeps_both_secrets_out_of_the_env_file_and_makes_the_key(
+    tmp_path: Path,
+) -> None:
+    out = _dry_run(tmp_path).stdout
+    assert "would encrypt the secret-key credential" in out
+    assert "systemd-creds encrypt --name=secret-key" in out
+    assert "CONVEYOR_SECRET_KEY=" not in out
+
+
+def test_an_existing_secret_key_credential_is_not_regenerated(tmp_path: Path) -> None:
+    _with_credentials(tmp_path, "secret-key")
+    assert "would encrypt the secret-key" not in _dry_run(tmp_path).stdout
+
+
+def test_secrets_still_in_an_older_env_file_are_reported(tmp_path: Path) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text(
+        "CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\nCONVEYOR_SECRET_KEY=k\nCONVEYOR_WEBHOOK_SECRET=w\n"
+    )
+    out = _dry_run(tmp_path).stdout
+    assert "still holds CONVEYOR_SECRET_KEY" in out
+    assert "still holds CONVEYOR_WEBHOOK_SECRET" in out
+    assert "systemctl enable conveyor.service" in out
+
+
+def _set_credential(
+    tmp_path: Path, *args: str, stdin: str = ""
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(_SETUP), *args],
+        input=stdin,
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(tmp_path),
+            "CONF_DIR": str(tmp_path / "conf"),
+            "CRED_DIR": str(tmp_path / "cred"),
+            "SCRATCH_DIR": str(tmp_path / "scratch"),
+            "CONVEYOR_PRIVATE_TMP_DIRS": "/nonexistent-private-tmp",
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_set_credential_dry_run_reads_nothing_and_changes_nothing(tmp_path: Path) -> None:
+    result = _set_credential(tmp_path, "--dry-run", "--set-credential", "webhook-secret")
+    assert result.returncode == 0, result.stderr
+    assert "would encrypt the webhook-secret credential" in result.stdout
+    assert not (tmp_path / "cred").exists()
+
+
+@pytest.mark.parametrize("name", ["", "other", "../secret-key", "webhook-secret.cred"])
+def test_set_credential_refuses_an_unknown_name(tmp_path: Path, name: str) -> None:
+    result = _set_credential(tmp_path, "--set-credential", name, stdin="x\n")
+    assert result.returncode == 2
+    assert "unknown credential" in result.stderr
+
+
+def test_set_credential_needs_a_name(tmp_path: Path) -> None:
+    assert _set_credential(tmp_path, "--set-credential").returncode == 2
+
+
+def test_set_credential_refuses_an_empty_value_before_touching_sudo(tmp_path: Path) -> None:
+    result = _set_credential(tmp_path, "--set-credential", "webhook-secret", stdin="\n")
+    assert result.returncode == 1
+    assert "the value is empty" in result.stderr
+
+
+def test_the_secret_value_is_never_an_argument_in_setup_service() -> None:
+    text = _SETUP.read_text()
+    assert "systemd-creds encrypt" in text
+    assert "printf '%s' \"${value}\" | sudo systemd-creds encrypt" in text
+
+
+def test_on_deploy_gives_the_checks_a_throwaway_secret_when_the_env_file_has_none(
+    tmp_path: Path,
+) -> None:
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    env_file = conf / "conveyor.env"
+    env_file.write_text("CONVEYOR_ALLOWED_HOSTS=conveyor.hcma.info\n")
+    bin_dir, log = _fake_uv(tmp_path)
+    result = subprocess.run(
+        [str(_REPO_ROOT / "scripts" / "on-deploy")],
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "CONVEYOR_ENV_FILE": str(env_file),
+            "FAKE_UV_LOG": str(log),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "k=on-deploy-only-not-the-service-key" in log.read_text()

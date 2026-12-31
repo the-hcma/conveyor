@@ -12,6 +12,10 @@ WorkingDirectory=@@REPO_DIR@@
 Environment="HOME=@@HOME_DIR@@"
 # KEY=VALUE lines written by scripts/setup-service (mode 600, never committed).
 EnvironmentFile=@@ENV_FILE@@
+# The two secrets are systemd credentials (systemd-creds encrypt, scripts/setup-service --set-credential), decrypted
+# by systemd into $CREDENTIALS_DIRECTORY for this service only. A line is empty when its credential does not exist.
+@@LOAD_SECRET_KEY@@
+@@LOAD_WEBHOOK_SECRET@@
 ExecStart=@@REPO_DIR@@/.venv/bin/gunicorn --bind 127.0.0.1:@@PORT@@ --workers 2 --access-logfile - conveyor.wsgi:application
 Restart=on-failure
 RestartSec=5

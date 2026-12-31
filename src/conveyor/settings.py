@@ -26,13 +26,27 @@ def _csv(name: str, default: str = "") -> list[str]:
     return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
 
 
+def _secret(env_name: str, credential: str) -> str:
+    """A secret from the systemd credential `credential` if the unit loads one, else the env.
+
+    systemd decrypts `LoadCredentialEncrypted=` entries into `$CREDENTIALS_DIRECTORY` for
+    this service only, so the value is never in the environment or the env file.
+    """
+    directory = os.environ.get("CREDENTIALS_DIRECTORY")
+    if directory:
+        path = Path(directory) / credential
+        if path.is_file():
+            return path.read_text().rstrip("\r\n")
+    return os.environ.get(env_name, "")
+
+
 DEBUG = _bool("CONVEYOR_DEBUG")
 
 # A real key must be injected in every non-DEBUG deploy. The insecure fallback
 # carries Django's "django-insecure-" marker so `conveyor.apps.core.checks`
 # (conveyor.E001, a normal system check run by every `manage.py` command) fails
 # when a non-DEBUG process boots on it.
-SECRET_KEY = os.environ.get("CONVEYOR_SECRET_KEY") or "django-insecure-local-dev-only"
+SECRET_KEY = _secret("CONVEYOR_SECRET_KEY", "secret-key") or "django-insecure-local-dev-only"
 
 ALLOWED_HOSTS = _csv("CONVEYOR_ALLOWED_HOSTS", "localhost,127.0.0.1" if DEBUG else "")
 CSRF_TRUSTED_ORIGINS = _csv("CONVEYOR_CSRF_TRUSTED_ORIGINS")
@@ -119,8 +133,8 @@ REST_FRAMEWORK = {
 
 # GitHub App webhook shared secret; ingestion rejects any request that fails the
 # X-Hub-Signature-256 check against this value. conveyor.E002 fails a non-DEBUG
-# process when it is unset.
-CONVEYOR_WEBHOOK_SECRET = os.environ.get("CONVEYOR_WEBHOOK_SECRET", "")
+# process when it is unset. On a host it comes from the systemd credential `webhook-secret`.
+CONVEYOR_WEBHOOK_SECRET = _secret("CONVEYOR_WEBHOOK_SECRET", "webhook-secret")
 
 # How long a delivery stays in the Postgres hot tier before `prune_webhooks`
 # deletes it (from M3 it also lives on in Redpanda). "<n><unit>", unit s/m/h/d/w.
