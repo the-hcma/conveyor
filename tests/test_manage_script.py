@@ -108,3 +108,15 @@ def test_manage_without_a_credential_directory_loads_none_and_does_not_ask_sudo(
     code, calls, err = _manage(tmp_path, "check")
     assert code == 0, err
     assert "LoadCredentialEncrypted" not in calls[0]
+
+
+def test_manage_refuses_to_omit_a_credential_that_the_installed_unit_loads(tmp_path: Path) -> None:
+    units = tmp_path / "units"
+    units.mkdir()
+    (units / "conveyor.service").write_text(
+        f"[Service]\nLoadCredentialEncrypted=secret-key:{tmp_path}/cred/secret-key.cred\n"
+    )
+    code, calls, err = _manage(tmp_path, "check")
+    assert code == 1
+    assert "loads secret-key but" in err
+    assert calls == []

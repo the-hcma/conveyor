@@ -6,13 +6,15 @@
 # Environment:
 #   CONVEYOR_ENV_FILE  the env file (default: ~/conf/conveyor/conveyor.env)
 #   CRED_DIR           directory of the encrypted credentials (default: /etc/conveyor)
+#   UNIT_DIR           where the unit is installed (default: /etc/systemd/system)
 set -euo pipefail
 
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly repo_dir
 env_file="${CONVEYOR_ENV_FILE:-${HOME}/conf/conveyor/conveyor.env}"
 cred_dir="${CRED_DIR:-/etc/conveyor}"
-readonly env_file cred_dir
+unit_dest="${UNIT_DIR:-/etc/systemd/system}/conveyor.service"
+readonly env_file cred_dir unit_dest
 
 if [[ ! -f "${env_file}" ]]; then
   echo "ERROR: env file ${env_file} not found; run scripts/setup-service first" >&2
@@ -37,7 +39,13 @@ for name in secret-key webhook-secret; do
   fi
   case "${answer}" in
     present) unit_args+=("--property=LoadCredentialEncrypted=${name}:${file}") ;;
-    absent) ;;
+    absent)
+      # The installed service loads this credential: running without it would pick a different (legacy) value.
+      if grep --quiet "^LoadCredentialEncrypted=${name}:" "${unit_dest}" 2>/dev/null; then
+        echo "ERROR: ${unit_dest} loads ${name} but ${file} is missing: restore it (or check CRED_DIR)" >&2
+        exit 1
+      fi
+      ;;
     *)
       echo "ERROR: ${cred_dir} is not readable and sudo could not look inside it, so I cannot tell whether ${file} exists" >&2
       exit 1

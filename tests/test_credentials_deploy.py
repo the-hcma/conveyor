@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -223,11 +224,12 @@ def test_the_real_credentials_are_checked_before_the_running_service_is_touched(
     assert out.index("scripts/manage check") < out.index("systemctl restart")
 
 
-def test_replacing_a_credential_keeps_the_previous_one_next_to_it(tmp_path: Path) -> None:
+def test_replacing_a_credential_keeps_the_previous_one_under_its_own_name(tmp_path: Path) -> None:
+    _with_credentials(tmp_path, "webhook-secret")
     env, log, _ = env_with_fake_sudo(tmp_path)
     result = subprocess.run(
         [str(_SETUP), "--set-credential", "webhook-secret"],
-        env={**env, "FAKE_SUDO_TEST_RESULT": "0"},
+        env=env,
         input="value\n",
         capture_output=True,
         text=True,
@@ -236,11 +238,10 @@ def test_replacing_a_credential_keeps_the_previous_one_next_to_it(tmp_path: Path
     assert result.returncode == 0, result.stderr
     dest = f"{tmp_path}/cred/webhook-secret.cred"
     calls = log.read_text().splitlines()
-    assert f"ARGS cp -p {dest} {dest}.prev" in calls
-    assert calls.index(f"ARGS cp -p {dest} {dest}.prev") < calls.index(
-        f"ARGS mv -f {dest}.new {dest}"
-    )
-    assert f"kept as {dest}.prev" in result.stdout
+    (kept,) = [c for c in calls if c.startswith(f"ARGS cp -p {dest} {dest}.prev-")]
+    assert re.fullmatch(rf"ARGS cp -p {re.escape(dest)} {re.escape(dest)}\.prev-\d{{14}}", kept)
+    assert calls.index(kept) < calls.index(f"ARGS mv -f {dest}.new {dest}")
+    assert ".prev-<time>" in result.stdout
 
 
 def test_a_first_credential_has_nothing_to_keep(tmp_path: Path) -> None:

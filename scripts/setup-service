@@ -191,10 +191,11 @@ store_credential() {
   fi
   printf '%s' "${value}" | sudo systemd-creds encrypt --with-key=host "--name=${name}" - "${dest}.new"
   sudo chmod 600 "${dest}.new"
-  # Keep the credential that is being replaced: a value that setup's later check refuses (or a typo) must not cost
-  # the only copy of the old one. The copy stays root-only (mode 600) next to it.
-  if sudo test -f "${dest}"; then
-    sudo cp -p "${dest}" "${dest}.prev"
+  # Keep the credential that is being replaced, under a name of its own so that a second bad replacement cannot
+  # overwrite the last good copy: a value that setup's later check refuses (or a typo) must not cost the only copy of
+  # the old one. cred_exists answers present or absent and stops on a sudo that failed. Root-only (mode 600).
+  if cred_exists "${name}"; then
+    sudo cp -p "${dest}" "${dest}.prev-$(date +%Y%m%d%H%M%S)"
   fi
   sudo mv -f "${dest}.new" "${dest}"
   echo "stored the ${name} credential in ${dest}"
@@ -234,7 +235,7 @@ if [[ "${set_credential_given}" -eq 1 ]]; then
   store_credential "${set_credential}" "${secret_value}"
   unset secret_value
   echo "NOTE: run scripts/setup-service again: it re-renders the unit so that it loads the credential, deploys and restarts it"
-  echo "NOTE: a credential that this replaced is kept as $(cred_file "${set_credential}").prev; put it back with sudo mv if the check refuses the new one"
+  echo "NOTE: a credential that this replaced is kept as $(cred_file "${set_credential}").prev-<time>; put it back with sudo mv if the check refuses the new one"
   exit 0
 fi
 
