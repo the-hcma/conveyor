@@ -49,7 +49,7 @@ def test_a_webhook_credential_counts_as_the_secret_without_any_env_value(tmp_pat
 def test_a_dry_run_says_it_would_make_the_secret_key_credential(tmp_path: Path) -> None:
     out = _dry_run(tmp_path).stdout
     assert "would encrypt the secret-key credential" in out
-    assert "systemd-creds encrypt --name=secret-key" in out
+    assert "systemd-creds encrypt --with-key=host --name=secret-key" in out
     # The unit that a real run would install loads the credential it would have just made.
     assert f"LoadCredentialEncrypted=secret-key:{tmp_path}/cred/secret-key.cred" in out
 
@@ -116,7 +116,7 @@ def test_a_real_first_run_writes_an_env_file_without_secrets_and_pipes_the_key_t
     assert "CONVEYOR_SECRET_KEY=" not in text
     assert "CONVEYOR_WEBHOOK_SECRET=" not in text
     assert oct(env_file.stat().st_mode & 0o777) == "0o600"
-    assert "systemd-creds encrypt --name=secret-key - " in log.read_text()
+    assert "systemd-creds encrypt --with-key=host --name=secret-key - " in log.read_text()
     # The generated key arrives on stdin (about 67 characters), never in an argument.
     key = piped.read_text()
     assert len(key) >= 60
@@ -140,7 +140,7 @@ def test_set_credential_pipes_the_value_to_systemd_creds_and_installs_it_atomica
     dest = f"{tmp_path}/cred/webhook-secret.cred"
     calls = log.read_text().splitlines()
     assert f"ARGS install -d -m 755 {tmp_path}/cred" in calls
-    assert f"ARGS systemd-creds encrypt --name=webhook-secret - {dest}.new" in calls
+    assert f"ARGS systemd-creds encrypt --with-key=host --name=webhook-secret - {dest}.new" in calls
     assert f"ARGS chmod 600 {dest}.new" in calls
     assert f"ARGS mv -f {dest}.new {dest}" in calls
     chmod_at = calls.index(f"ARGS chmod 600 {dest}.new")
@@ -377,11 +377,37 @@ def test_a_missing_key_credential_of_an_installed_unit_is_an_error_not_a_new_key
     assert not log.exists() or "systemd-creds encrypt" not in log.read_text()
 
 
+def test_a_lost_key_credential_is_an_error_even_when_an_old_env_file_still_has_a_key(
+    tmp_path: Path,
+) -> None:
+    _install_unit(
+        tmp_path,
+        f"[Service]\nLoadCredentialEncrypted=secret-key:{tmp_path}/cred/secret-key.cred\n",
+    )
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text("CONVEYOR_SECRET_KEY=legacy\nCONVEYOR_WEBHOOK_SECRET=w\n")
+    result, log = _first_run(tmp_path)
+    assert result.returncode == 1
+    assert "loads secret-key but" in result.stderr
+    assert not log.exists()
+
+
+def test_an_installed_unit_that_never_loaded_a_key_keeps_an_env_file_key(tmp_path: Path) -> None:
+    _install_unit(tmp_path, "[Service]\nEnvironmentFile=/x\n")
+    conf = tmp_path / "conf"
+    conf.mkdir()
+    (conf / "conveyor.env").write_text("CONVEYOR_SECRET_KEY=legacy\nCONVEYOR_WEBHOOK_SECRET=w\n")
+    result, log = _first_run(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "systemd-creds encrypt" not in log.read_text()
+
+
 def test_an_installed_unit_that_never_loaded_a_key_may_get_one(tmp_path: Path) -> None:
     _install_unit(tmp_path, "[Service]\nEnvironmentFile=/x\n")
     result, log = _first_run(tmp_path)
     assert result.returncode == 0, result.stderr
-    assert "systemd-creds encrypt --name=secret-key" in log.read_text()
+    assert "systemd-creds encrypt --with-key=host --name=secret-key" in log.read_text()
 
 
 def _private_dir_run(tmp_path: Path, *flags: str, answer: str) -> subprocess.CompletedProcess[str]:

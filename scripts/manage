@@ -42,4 +42,9 @@ for name in secret-key webhook-secret; do
       ;;
   esac
 done
-exec sudo systemd-run "${unit_args[@]}" "${repo_dir}/.venv/bin/python" manage.py "$@"
+# systemd expands ${VAR} and $VAR in the arguments of a service command; "$$" is a literal dollar sign.
+manage_args=()
+for arg in "$@"; do
+  manage_args+=("$(printf '%s' "${arg}" | sed 's/[$]/$$/g')")
+done
+exec sudo systemd-run "${unit_args[@]}" "${repo_dir}/.venv/bin/python" manage.py "${manage_args[@]}"

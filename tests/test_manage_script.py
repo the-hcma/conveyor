@@ -93,3 +93,9 @@ def test_manage_refuses_when_sudo_cannot_look_inside_a_private_directory(tmp_pat
     assert result.returncode == 1
     assert "cannot tell whether" in result.stderr
     assert not log.exists()
+
+
+def test_manage_keeps_a_literal_dollar_sign_from_systemd_expansion(tmp_path: Path) -> None:
+    code, calls, err = _manage(tmp_path, "shell", "-c", 'print("${HOME}", "$x", 5)')
+    assert code == 0, err
+    assert calls[0].endswith('manage.py shell -c print("$${HOME}", "$$x", 5)')

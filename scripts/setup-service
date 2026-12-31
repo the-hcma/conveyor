@@ -182,11 +182,11 @@ cred_exists() {
 store_credential() {
   local -r name="${1}" value="${2}" dest="$(cred_file "${1}")"
   if [[ "${dry_run}" -eq 1 ]]; then
-    echo "DRY-RUN: would encrypt the ${name} credential into ${dest} (sudo systemd-creds encrypt --name=${name})"
+    echo "DRY-RUN: would encrypt the ${name} credential into ${dest} (sudo systemd-creds encrypt --with-key=host --name=${name})"
     return 0
   fi
   sudo install -d -m 755 "${cred_dir}"
-  printf '%s' "${value}" | sudo systemd-creds encrypt "--name=${name}" - "${dest}.new"
+  printf '%s' "${value}" | sudo systemd-creds encrypt --with-key=host "--name=${name}" - "${dest}.new"
   sudo chmod 600 "${dest}.new"
   sudo mv -f "${dest}.new" "${dest}"
   echo "stored the ${name} credential in ${dest}"
@@ -264,14 +264,17 @@ fi
 
 made_secret_key=0
 # A secret key is generated once and kept as a credential; the webhook secret comes from GitHub, so it is asked for.
-if ! cred_exists secret-key && [[ -z "$(env_value CONVEYOR_SECRET_KEY "${env_file}" 2>/dev/null || true)" ]]; then
+if ! cred_exists secret-key; then
   # A key is made only for a first provisioning. An installed unit that already loads secret-key lost its file (or
-  # runs with the wrong CRED_DIR): a new key would silently sign out every session, so stop and say so.
+  # runs with the wrong CRED_DIR): a new key would silently sign out every session, so stop and say so, even when an
+  # older env file still holds a key (the unit would drop the directive and run on that one, which may differ).
   if [[ -f "${unit_dest}" ]] && grep --quiet '^LoadCredentialEncrypted=secret-key:' "${unit_dest}"; then
     echo "ERROR: ${unit_dest} loads secret-key but $(cred_file secret-key) is missing: restore it (or check CRED_DIR);" \
       "--set-credential secret-key makes a new key and invalidates the sessions and signed data of the old one" >&2
     exit 1
   fi
+fi
+if ! cred_exists secret-key && [[ -z "$(env_value CONVEYOR_SECRET_KEY "${env_file}" 2>/dev/null || true)" ]]; then
   generated_key="$(python3 -c 'import secrets; print(secrets.token_urlsafe(50))')" || generated_key=""
   if [[ -z "${generated_key}" ]]; then
     echo "ERROR: could not generate a secret key (python3 failed); nothing was stored" >&2
