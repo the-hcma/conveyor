@@ -8,14 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_credentials_deploy import _env_with_fake_sudo, _with_credentials
+from tests.fake_sudo import env_with_fake_sudo
+from tests.test_credentials_deploy import _with_credentials
 from tests.test_deploy_files import _REPO_ROOT
 
 _MANAGE = _REPO_ROOT / "scripts" / "manage"
 
 
 def _manage(tmp_path: Path, *args: str) -> tuple[int, list[str], str]:
-    env, log, _ = _env_with_fake_sudo(tmp_path)
+    env, log, _ = env_with_fake_sudo(tmp_path)
     conf = tmp_path / "conf"
     conf.mkdir(exist_ok=True)
     (conf / "conveyor.env").write_text("CONVEYOR_ALLOWED_HOSTS=x\n")
@@ -56,7 +57,7 @@ def test_manage_loads_only_the_credentials_that_exist(tmp_path: Path) -> None:
 
 
 def test_manage_without_an_env_file_says_to_run_setup_first(tmp_path: Path) -> None:
-    env, log, _ = _env_with_fake_sudo(tmp_path)
+    env, log, _ = env_with_fake_sudo(tmp_path)
     result = subprocess.run(
         [str(_MANAGE), "check"],
         env={**env, "CONVEYOR_ENV_FILE": str(tmp_path / "missing.env")},
@@ -76,7 +77,7 @@ def test_manage_refuses_when_sudo_cannot_look_inside_a_private_directory(tmp_pat
     cred = _with_credentials(tmp_path, "secret-key")
     cred.chmod(0o000)
     try:
-        env, log, _ = _env_with_fake_sudo(tmp_path)
+        env, log, _ = env_with_fake_sudo(tmp_path)
         conf = tmp_path / "conf"
         conf.mkdir()
         (conf / "conveyor.env").write_text("X=1\n")

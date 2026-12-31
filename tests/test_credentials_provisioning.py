@@ -5,12 +5,12 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from tests.test_credentials_deploy import _env_with_fake_sudo
+from tests.fake_sudo import env_with_fake_sudo
 from tests.test_deploy_files import _SETUP
 
 
 def _first_run(tmp_path: Path, **extra: str) -> tuple[subprocess.CompletedProcess[str], Path]:
-    env, log, _ = _env_with_fake_sudo(tmp_path)
+    env, log, _ = env_with_fake_sudo(tmp_path)
     result = subprocess.run(
         [str(_SETUP)],
         env={**env, **extra},
@@ -27,7 +27,7 @@ def test_a_failing_key_generator_stops_setup_and_stores_nothing(tmp_path: Path) 
     fake.mkdir()
     (fake / "python3").write_text("#!/usr/bin/env bash\nexit 1\n")
     (fake / "python3").chmod(0o755)
-    env, _, _ = _env_with_fake_sudo(tmp_path)
+    env, _, _ = env_with_fake_sudo(tmp_path)
     result = subprocess.run(
         [str(_SETUP)],
         env={**env, "PATH": f"{fake}:{env['PATH']}"},
@@ -47,7 +47,7 @@ def test_a_generator_printing_nothing_is_not_stored_either(tmp_path: Path) -> No
     fake.mkdir()
     (fake / "python3").write_text("#!/usr/bin/env bash\nexit 0\n")
     (fake / "python3").chmod(0o755)
-    env, log, _ = _env_with_fake_sudo(tmp_path)
+    env, log, _ = env_with_fake_sudo(tmp_path)
     result = subprocess.run(
         [str(_SETUP)],
         env={**env, "PATH": f"{fake}:{env['PATH']}"},
