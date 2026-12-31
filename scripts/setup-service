@@ -5,8 +5,8 @@
 #   1. writes the env file (default ~/conf/conveyor/conveyor.env, mode 600) when it does not exist: the host name and
 #      the sqlite path. The two secrets are not in it: they are systemd credentials (see below);
 #   2. while there is no webhook secret: installs the unit but does not enable it, and disables and stops any
-#      earlier enabled copy (migrate fails the conveyor.E002 check without the secret, and gunicorn, which runs no
-#      checks, would otherwise come up after a reboot on an unmigrated database answering every webhook with 503);
+#      earlier enabled copy (gunicorn, which runs no checks, would otherwise come up after a reboot on an unmigrated
+#      database answering every webhook with 503);
 #   3. once it is set: runs scripts/on-deploy FIRST, and only if that succeeds installs the unit, enables it and
 #      restarts it, so a failed deploy leaves the previous unit exactly as it was.
 #
@@ -18,7 +18,8 @@
 # still holds (CONVEYOR_SECRET_KEY=..., CONVEYOR_WEBHOOK_SECRET=...) keeps working, but a credential wins.
 #   --set-credential NAME   NAME is secret-key or webhook-secret: reads the value without echo from the terminal (or
 #                           one line of stdin), encrypts it with sudo, replaces any earlier credential of that name
-#                           and exits. The value is never in an argument or printed. Restart the unit afterwards.
+#                           and exits. The value is never in an argument or printed. Run this script again afterwards: it re-renders the
+#                           unit so that it loads the credential, deploys and restarts it.
 # A missing secret key is generated and stored as a credential on the first real run.
 #
 # Environment:
@@ -176,7 +177,7 @@ if [[ "${set_credential_given}" -eq 1 ]]; then
     exit 0
   fi
   if [[ -t 0 ]]; then
-    read -rsp "Value for ${set_credential} (not shown): " secret_value
+    IFS= read -rsp "Value for ${set_credential} (not shown): " secret_value
     echo
   else
     IFS= read -r secret_value || true
@@ -187,7 +188,7 @@ if [[ "${set_credential_given}" -eq 1 ]]; then
   fi
   store_credential "${set_credential}" "${secret_value}"
   unset secret_value
-  echo "NOTE: restart the unit to load it: sudo systemctl restart ${unit_name}"
+  echo "NOTE: run scripts/setup-service again: it re-renders the unit so that it loads the credential, deploys and restarts it"
   exit 0
 fi
 
